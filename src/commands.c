@@ -1,6 +1,10 @@
 #include "kernel.h"
 #include "commands.h"
 #include "games.h"
+void test2(void);
+void testcdc(void);
+void draw_full_square(int x, int y, int size, unsigned int color);
+void draw_char(int x, int y, char c, unsigned int color);
 static void command_help(void);
 static void command_clear(void);
 static void command_about(void);
@@ -21,6 +25,8 @@ static void command_snake(void);
 static void command_tetris(void);
 static void command_pong(void);
 void command_mario(void);
+int bufor[2][128][96];
+char buforc[128][96];
 void command_3d(void) {
     // Poprawiony draw_string (wymaga x, y, tekstu oraz koloru)
     draw_string(10, 10, "Uruchamianie animacji 3D...", 0x00FFFFFF);
@@ -59,6 +65,8 @@ static Command commands[] =
 {"mario", "Gra Mario", command_mario},
 {"3d", "3D", command_3d},
 {"3d2", "23d", command_3d2},
+{"test", "testcdc", testcdc},
+{"test2", "testcdc2", test2},
 };
 #define COMMAND_COUNT (sizeof(commands) / sizeof(commands[0]))
 
@@ -346,4 +354,69 @@ void command_notepad(void)
             0x00FFFFFF
         );
     }
+}
+void c_draw_char(int x, int y, char c, unsigned int color, unsigned int bkgcolor )
+{
+int i = 8;
+draw_full_square(x, y, i, bkgcolor);
+
+draw_char(x, y, c, color);
+}
+void cb_draw_char(int x, int y, char c, unsigned int color, unsigned int bkgcolor )
+{
+int i = 8;
+draw_full_square(x * 8, y * 8, i, bkgcolor);
+
+draw_char(x * 8, y * 8, c, color);
+}
+void testcdc(void)
+{
+int t = 1;
+int y = 0;
+int p = 0;
+while (t == 1)
+ {
+  cb_draw_char(y, 30, '1', 0x00FF0000, 0x000000FF );
+cb_draw_char(y + 1, 30, '2', 0x00FF0000, 0x000000FF );
+cb_draw_char(y + 2, 30, '3', 0x00FF0000, 0x000000FF );
+  cb_draw_char(30, p, '1', 0x00FF0000, 0x0000FFFF );
+cb_draw_char(30, p + 1, '2', 0x00FF0000, 0x0000FFFF );
+cb_draw_char(30, p + 2, '3', 0x00FF0000, 0x0000FFFF );
+p++;
+p++;
+p++;
+y++;
+y++;
+y++;
+ }
+}
+void scnconsole(void)
+{int i = 0;
+ for (; i < 128;)
+{
+int d = 0;
+  for (; d < 96;)
+{
+ cb_draw_char(i, d, buforc[i][d], bufor[0][i][d], bufor[1][i][d] );
+ 
+ 
+ d++;
+ }
+
+ i++;
+ }
+
+}
+void drawchar(int y, int x, char z, unsigned int color, unsigned int bkgcolor )
+{
+buforc[y - 1][x - 1] = z;
+bufor[0][y - 1][x - 1] = color;
+bufor[1][y - 1][x - 1] = bkgcolor;
+
+}
+void test2(void)
+{
+drawchar(127, 95, 'T', 0x00FF00FF, 0x0000FFFF );
+scnconsole();
+
 }

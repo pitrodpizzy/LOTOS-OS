@@ -13,10 +13,11 @@ void draw_string(int x, int y, const char* text, unsigned int color);
 void clear_screen(unsigned int color);
 void console_put_char(char c);
 void console_print(const char* text);
+void draw_char(int x, int y, char c, unsigned int color);
+void draw_full_square(int x, int y, int size, unsigned int color);
 
 unsigned char keyboard_has_key(void);
 unsigned char get_scancode(void);
-
 
 void play_music(void);
 void beep(unsigned int frequency);
