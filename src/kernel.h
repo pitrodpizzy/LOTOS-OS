@@ -17,6 +17,7 @@ void draw_char(int x, int y, char c, unsigned int color);
 void draw_full_square(int x, int y, int size, unsigned int color);
 
 unsigned char keyboard_has_key(void);
+char get_char(void);
 unsigned char get_scancode(void);
 
 void play_music(void);

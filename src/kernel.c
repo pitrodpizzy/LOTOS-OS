@@ -1,7 +1,6 @@
 #include "usb.h"
 #include "commands.h"
 void console_print(const char* text);
-
 unsigned char keyboard_has_key(void);
 unsigned char get_scancode(void);
 
@@ -86,6 +85,7 @@ void load_bmp(int x, int y)
         }
     }
 }
+
 #define COMMAND_MAX 128
 
 char command[COMMAND_MAX];
@@ -1585,6 +1585,30 @@ void shutdown(void) {
         __asm__ __volatile__ ("cli; hlt");
     }
 }
+char get_char(void)
+{
+    // 1. Sprawdzamy, czy w ogóle wciśnięto lub puszczono jakiś klawisz.
+    // Jeśli nie ma nic nowego, od razu wychodzimy i zwracamy 0.
+    if (!keyboard_has_key())
+        return 0;
+
+    // 2. Pobieramy kod klawisza (teraz mamy pewność, że program tu nie utknie)
+    unsigned char scancode = get_scancode();
+
+    // 3. Jeśli klawisz został PUSZCZONY (bit 0x80), ignorujemy i zwracamy 0
+    if (scancode & 0x80)
+        return 0;
+
+    // 4. Zamieniamy kod na znak z tablicy keymap (jeśli istnieje)
+    if (scancode < 128)
+        return keymap[scancode];
+
+    return 0;
+}
+
+
+
+
 
 void kernel_main(unsigned int magic, void* mbi)
 
