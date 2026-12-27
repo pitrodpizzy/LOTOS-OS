@@ -1,5 +1,16 @@
 #include "kernel.h"
 #include "commands.h"
+#include "disk.h"
+#include "tetris_ultra.h"
+#include "paint_ultra.h"
+#include "notepad_ultra.h"
+#include "calc_ultra.h"
+#include "simcity.h"
+#include "usb_fs.h"
+#include "tex2d_engine.h"
+
+#include "lasm_help.h"
+
 #include "games.h"
 extern int bufor[2][128][96];
 extern char buforc[128][96];
@@ -8,6 +19,8 @@ void cb_draw_char(int x, int y, char c, unsigned int color, unsigned int bkgcolo
 void warcaby_game(void);
 void chess_ultimate(void);
 void lotos_shell(void);
+
+#include "wolf3d.h"
 void lasm_ide(void);
 
 
@@ -455,6 +468,9 @@ int show_menu_box(int x, int y, int w, int h, const char* title,
 #define SH_KEY_DOWN  0x12
 #define SH_KEY_LEFT  0x13
 #define SH_KEY_RIGHT 0x14
+#define SH_KEY_F1    0x15
+#define SH_KEY_F2    0x16
+#define SH_KEY_F3    0x17
 
 // 1. Nowa pełna czcionka 8x8 dla konsoli i Notatnika (kopiuje bazę ze starej + dodaje brakujące symbole!)
 static unsigned char sh_font[128][8];
@@ -527,7 +543,7 @@ static void sh_init_font(void)
 }
 
 // Nowa funkcja rysująca pojedynczy znak z nowej czcionki sh_font
-static void sh_draw_glyph(int x, int y, char c, unsigned int fg, unsigned int bg)
+void sh_draw_glyph(int x, int y, char c, unsigned int fg, unsigned int bg)
 {
     sh_init_font();
     unsigned char idx = (unsigned char)c;
@@ -577,7 +593,7 @@ static const char sh_keymap_shift[128] = {
     [0x39]=' '
 };
 
-static int sh_shift = 0;
+int sh_shift = 0;
 static int sh_ext   = 0;
 
 // 3. Nowy sh_get_char() - obsługuje Shift, Strzałki, Enter, Backspace i Tab (stary get_char zostaje nietknięty!)
@@ -619,6 +635,9 @@ char sh_get_char(void)
     }
 
     if (sc == 0x01) return 27; // ESC
+    if (sc == 0x3B) return SH_KEY_F1;
+    if (sc == 0x3C) return SH_KEY_F2;
+    if (sc == 0x3D) return SH_KEY_F3;
 
     if (sc < 128)
         return sh_shift ? sh_keymap_shift[sc] : sh_keymap_normal[sc];
@@ -740,6 +759,7 @@ static Command commands[] =
 {"supsnake", "supersnake", supersnake},
 {"supsaper", "Super Saper z opcjami", supersaper},
 {"reversi", "Gra Reversi (Othello)", reversi_game},
+{"reversi",   "Gra Reversi (Othello) z oknem opcji i CPU",        reversi_game},
 {"pacman", "Pac-Man 128 Poziomow", pacman128},
 {"warcaby", "Warcaby 8x8, 10x10 i Antywarcaby", warcaby_game},
 {"szachy", "Szachy Ultimate (4P, Kaczka, 960, Anty)", chess_ultimate},
@@ -4412,7 +4432,7 @@ static void sh_reset_diff(void)
         }
 }
 
-static void sh_render_screen(int force_full)
+void sh_render_screen(int force_full)
 {
     // Rysujemy górny pasek statusu (y = 0)
     const char* top_txt = " LOTOS OS SHELL v2.0 | [help] Komendy | [color] Kolory | [games] Nowe Gry | [notepad] Edytor ";
@@ -4793,99 +4813,24 @@ MenuItem games_menu[] = {
 {"2. SUPER SAPER (Pentium Fast)", MENU_ACTION, 0, 0, 0, 0, 0, supersaper},
 {"3. PAC-MAN (128 Poziomow)   ", MENU_ACTION, 0, 0, 0, 0, 0, pacman128},
 {"4. WARCABY PRO (6 odmian)   ", MENU_ACTION, 0, 0, 0, 0, 0, warcaby_game},
-{"5. SZACHY ULTIMATE (4P/Duck)", MENU_ACTION, 0, 0, 0, 0, 0, chess_ultimate}
+{"5. SZACHY ULTIMATE (4P/Duck)", MENU_ACTION, 0, 0, 0, 0, 0, chess_ultimate},
+{"6. SIMCITY (Budowa + Zapis) ", MENU_ACTION, 0, 0, 0, 0, 0, simcity_game},
+{"6. REVERSI (Othello vs CPU) ", MENU_ACTION, 0, 0, 0, 0, 0, reversi_game},
+{"7. TETRIS ULTRA v2 (Bot AI) ", MENU_ACTION, 0, 0, 0, 0, 0, tetris_ultra_game}
 };
-show_menu_box(22, 16, 84, 16, "LOTOS GAME CENTER - NOWE GRY", games_menu, 5, 0x00120C24, 0x006600AA);
+show_menu_box(22, 16, 84, 16, "LOTOS GAME CENTER - NOWE GRY", games_menu, 7, 0x00120C24, 0x006600AA);
 sh_render_screen(1);
 }
-typedef struct {
-const char* name;
-const char* desc;
-void (*func)(void);
-} ShellCmd;
-static void sh_cmd_help(void);
-static void sh_cmd_about(void)
-{
-sh_print_color("LOTOS OS ", 0x0000FFFF);
-sh_println("- Wlasny system operacyjny napisany od zera w C i ASM.");
-}
-static void sh_cmd_version(void)
-{
-sh_println("LOTOS OS v2.0 ULTIMATE - New Font, New Keymap, Buffered Shell & Games");
-}
-static void sh_cmd_memory(void)
-{
-sh_println("Bufor konsoli: 128x300 | Bufor komendy: 256 B | Bufor Notatnika: 120x120");
-}
-static void sh_cmd_cpu(void)
-{
-sh_println("Architektura: x86 (IA-32) | TSC Timer (rdtsc) + Tryb optymalizacji Pentium");
-}
-static void sh_cmd_logo(void)
-{
-load_bmp(0, 0);
-while (sh_get_char() == 0);
-sh_render_screen(1);
-}
-static void sh_cmd_3d(void)
-{
-run_3d_demo(160, 100);
-sh_render_screen(1);
-}
-static void sh_cmd_3d2(void)
-{
-run_3d_demo2(0, 0);
-sh_render_screen(1);
-}
-static ShellCmd sh_commands[] = {
-{"help",      "Wyswietla liste wszystkich komend",               sh_cmd_help},
-{"clear",     "Czysci bufor ekranu konsoli",                     sh_clear},
-{"color",     "Otwiera okno ustawien kolorow tekstu i tla",       shell_settings},
-{"settings",  "Ustawienia konsoli (kolory, prompt, CPU)",        shell_settings},
-{"notepad",   "Otwiera nowy edytor tekstu LOTOS Notepad",        new_notepad},
-{"games",     "Otwiera menu wyboru nowych gier",                 new_game_center},
-{"supsnake",  "Gra Super Snake z opcjami",                       supersnake},
-{"supsaper",  "Gra Super Saper (tryb Pentium / Modern)",         supersaper},
-{"pacman",    "Gra Pac-Man (128 poziomow)",                      pacman128},
-{"warcaby",   "Warcaby (Klasyczne, 100-polowe, Fryzyjskie...)",  warcaby_game},
-{"szachy",    "Szachy Ultimate (4 graczy, Kaczka, Fischer 960)", chess_ultimate},
-{"about",     "Informacje o systemie LOTOS OS",                  sh_cmd_about},
-{"version",   "Wersja jadra i powloki",                          sh_cmd_version},
-{"memory",    "Informacje o buforach systemowych",               sh_cmd_memory},
-{"cpu",       "Informacje o procesorze",                         sh_cmd_cpu},
-{"music",     "Odtwarza melodie przez glosniczek systemowy",     play_music},
-{"logo",      "Wyswietla ekran powitalny logo.bmp",              sh_cmd_logo},
-{"3d",        "Uruchamia demonstracje grafiki 3D",               sh_cmd_3d},
-{"3d2",       "Uruchamia druga demonstracje grafiki 3D",         sh_cmd_3d2},
-{"reboot",    "Ponownie uruchamia komputer",                     command_reboot},
-{"shutdown",  "Wylacza komputer",                                command_shutdown},
-{"lasm",      "Kompilator JIT LOTOS Assembly -> kod maszynowy x86", lasm_ide},
+#include "help_menu.h"
 
-};
-#define SH_CMD_COUNT (sizeof(sh_commands) / sizeof(sh_commands[0]))
-static void sh_cmd_help(void)
-{
-sh_print_color("=== DOSTEPNE KOMENDY LOTOS OS SHELL ===", 0x0000FFFF);
-sh_putc('\n', sh_fg_color, sh_bg_color);
-for (unsigned int i = 0; i != SH_CMD_COUNT; i++)
-{
-sh_print_color("  ", sh_fg_color);
-sh_print_color(sh_commands[i].name, 0x00FFFF00);
-int len = 0;
-while (sh_commands[i].name[len] != '\0') len++;
-for (int s = len; s < 13; s++) sh_putc(' ', sh_fg_color, sh_bg_color);
-sh_print("- ");
-sh_println(sh_commands[i].desc);
-}
-}
 // ================= LASM: KOMPILATOR LOTOS ASSEMBLY DO KODU MASZYNOWEGO X86 =================
 
 // Pamięć wykonywalna na wygenerowany kod maszynowy x86 (16 KB)
-static unsigned char lasm_code_mem[16384] __attribute__((aligned(16)));
+unsigned char lasm_code_mem[16384] __attribute__((aligned(16)));
 static int lasm_code_len = 0;
 
 // Bufor kodu źródłowego LASM (100 linii po 80 znaków)
-static char lasm_src[100][80];
+char lasm_src[100][80];
 static int  lasm_src_ready = 0;
 
 // Tabela etykiet (skoków) do kompilacji 2-przebiegowej
@@ -5035,7 +4980,7 @@ static void lasm_load_demo(void)
 
 // Kompiluje kod źródłowy LASM do surowego kodu maszynowego x86!
 // Zwraca 0 jeśli sukces, lub numer linii (1..100) w której wystąpił błąd składni.
-static int lasm_compile(char* err_msg)
+int lasm_compile(char* err_msg)
 {
     LasmLabel labels[64];
     int label_cnt = 0;
@@ -5230,6 +5175,7 @@ fixup_cnt++;
 emit_u32(0); // Miejsce na rel32 uzupełniane w 2. przebiegu
 }
 // 4. FUNKCJE SYSTEMOWE LOTOS OS (cdecl: argumenty wrzucamy na stos od prawej do lewej!)
+#include "lasm_ext.h"
 else if (string_equals(op, "PIXEL") && tok_cnt == 4)
 {
 // put_pixel(x, y, color)
@@ -5350,6 +5296,8 @@ if (k == 27) break;
 }
 }
 // Główny ekran edytora i kompilatora LASM (dostępny wyłącznie w nowej konsoli!)
+
+#include "wolf3d.h"
 void lasm_ide(void)
 {
 if (!lasm_src_ready)
@@ -5363,7 +5311,7 @@ while (1)
 if (cur_r < scroll_r) scroll_r = cur_r;
 if (cur_r >= scroll_r + 88) scroll_r = cur_r - 87;
 // Górna belka IDE
-const char* top = " LASM STUDIO (LOTOS ASSEMBLY -> X86) | [TAB] Kompiluj i Uruchom | [ESC] Wyjdz do Terminala ";
+const char* top = " LASM STUDIO | [TAB] Uruchom | [F2] Zapisz | [F3] Otworz | [ESC] Wyjdz ";
 int tlen = 0; while (top[tlen] != '\0') tlen++;
 for (int x = 0; x != 128; x++)
 {
@@ -5443,7 +5391,51 @@ sh_draw_glyph(x, 95, sc, 0x00FFFFFF, status_bg);
 }
 char k = 0;
 while ((k = sh_get_char()) == 0);
-if (k == 27) // ESC -> wyjście do nowego terminala
+if (k == SH_KEY_F1) { lasm_help_screen(); continue; }
+else if (k == SH_KEY_F2)
+{
+    if (!global_vol.mounted || global_vol.fs_type != FS_FAT32_RW) auto_mount_or_create_fat32(&global_vol);
+    static char asm_fn[16] = "PROG.ASM";
+    if (fs_file_dialog(1, "ZAPISZ KOD ASM (FAT32)", asm_fn))
+    {
+        static unsigned char abuf[4096];
+        unsigned int apos = 0;
+        for (int r = 0; r < 64 && apos < 4000; r++)
+        {
+            int l = 0; while (lasm_src[r][l] != '\0') l++;
+            if (l > 0 || r < 20)
+            {
+                for (int j = 0; j < l && apos < 4000; j++) abuf[apos++] = (unsigned char)lasm_src[r][j];
+                abuf[apos++] = '\n';
+            }
+        }
+        fat32_write_file(&global_vol, asm_fn, abuf, apos);
+    }
+    continue;
+}
+else if (k == SH_KEY_F3)
+{
+    if (!global_vol.mounted || global_vol.fs_type != FS_FAT32_RW) auto_mount_or_create_fat32(&global_vol);
+    static char asm_fn[16] = "";
+    if (fs_file_dialog(0, "OTWORZ KOD ASM (FAT32)", asm_fn))
+    {
+        static unsigned char abuf[4096];
+        unsigned int rsz = 0;
+        if (fat32_read_file(&global_vol, asm_fn, abuf, 4095, &rsz))
+        {
+            for (int r = 0; r < 64; r++) for (int j = 0; j < 80; j++) lasm_src[r][j] = '\0';
+            int rr = 0, cc = 0;
+            for (unsigned int i = 0; i < rsz && rr < 63; i++)
+            {
+                if (abuf[i] == '\n') { rr++; cc = 0; }
+                else if (abuf[i] >= 32 && cc < 77) lasm_src[rr][cc++] = (char)abuf[i];
+            }
+            cur_r = 0; cur_c = 0;
+        }
+    }
+    continue;
+}
+else if (k == 27) // ESC -> wyjście do nowego terminala
 {
 sh_render_screen(1);
 return;
@@ -5550,6 +5542,7 @@ cur_c++;
 }
 void lotos_shell(void)
 {
+    if (!global_vol.mounted || global_vol.fs_type != FS_FAT32_RW) auto_mount_or_create_fat32(&global_vol);
 int hist_browse = -1;
 sh_cmd_len = 0;
 sh_cmd_buf[0] = '\0';
@@ -5678,6 +5671,130 @@ if (sh_cmd_buf[0] == 'e' && sh_cmd_buf[1] == 'c' &&
 sh_cmd_buf[2] == 'h' && sh_cmd_buf[3] == 'o' && sh_cmd_buf[4] == ' ')
 {
 sh_println(sh_cmd_buf + 5);
+}
+else if (string_equals(sh_cmd_buf, "scusb"))
+{
+    cmd_scusb();
+}
+else if (string_equals(sh_cmd_buf, "dirusb") || string_equals(sh_cmd_buf, "lsusb"))
+{
+    ext_cmd_dir(&usb_vol, 'U');
+}
+else if (sh_cmd_buf[0] == 'c' && sh_cmd_buf[1] == 'd' && sh_cmd_buf[2] == 'u' && sh_cmd_buf[3] == 's' && sh_cmd_buf[4] == 'b' && (sh_cmd_buf[5] == ' ' || sh_cmd_buf[5] == '\0'))
+{
+    ext_cmd_cd(&usb_vol, 'U', sh_cmd_buf[5] == ' ' ? sh_cmd_buf + 6 : "\\");
+}
+else if (sh_cmd_buf[0] == 'm' && sh_cmd_buf[1] == 'k' && sh_cmd_buf[2] == 'd' && sh_cmd_buf[3] == 'i' && sh_cmd_buf[4] == 'r' && sh_cmd_buf[5] == 'u' && sh_cmd_buf[6] == 's' && sh_cmd_buf[7] == 'b' && sh_cmd_buf[8] == ' ')
+{
+    ext_cmd_mkdir(&usb_vol, 'U', sh_cmd_buf + 9);
+}
+else if (sh_cmd_buf[0] == 'm' && sh_cmd_buf[1] == 'k' && sh_cmd_buf[2] == 'd' && sh_cmd_buf[3] == 'u' && sh_cmd_buf[4] == 's' && sh_cmd_buf[5] == 'b' && sh_cmd_buf[6] == ' ')
+{
+    ext_cmd_mkdir(&usb_vol, 'U', sh_cmd_buf + 7);
+}
+else if (sh_cmd_buf[0] == 'r' && sh_cmd_buf[1] == 'm' && sh_cmd_buf[2] == 'u' && sh_cmd_buf[3] == 's' && sh_cmd_buf[4] == 'b' && sh_cmd_buf[5] == ' ')
+{
+    ext_cmd_rm(&usb_vol, sh_cmd_buf + 6);
+}
+else if (sh_cmd_buf[0] == 'c' && sh_cmd_buf[1] == 'p' && sh_cmd_buf[2] == 'u' && sh_cmd_buf[3] == 's' && sh_cmd_buf[4] == 'b' && sh_cmd_buf[5] == ' ')
+{
+    cmd_cpusb_to_hdd(sh_cmd_buf + 6);
+}
+else if (string_equals(sh_cmd_buf, "scfdd"))
+{
+    cmd_scfdd();
+}
+else if (string_equals(sh_cmd_buf, "dirfdd") || string_equals(sh_cmd_buf, "lsfdd"))
+{
+    ext_cmd_dir(&fdd_vol, 'A');
+}
+else if (sh_cmd_buf[0] == 'c' && sh_cmd_buf[1] == 'd' && sh_cmd_buf[2] == 'f' && sh_cmd_buf[3] == 'd' && sh_cmd_buf[4] == 'd' && (sh_cmd_buf[5] == ' ' || sh_cmd_buf[5] == '\0'))
+{
+    ext_cmd_cd(&fdd_vol, 'A', sh_cmd_buf[5] == ' ' ? sh_cmd_buf + 6 : "\\");
+}
+else if (sh_cmd_buf[0] == 'm' && sh_cmd_buf[1] == 'k' && sh_cmd_buf[2] == 'd' && sh_cmd_buf[3] == 'i' && sh_cmd_buf[4] == 'r' && sh_cmd_buf[5] == 'f' && sh_cmd_buf[6] == 'd' && sh_cmd_buf[7] == 'd' && sh_cmd_buf[8] == ' ')
+{
+    ext_cmd_mkdir(&fdd_vol, 'A', sh_cmd_buf + 9);
+}
+else if (sh_cmd_buf[0] == 'm' && sh_cmd_buf[1] == 'k' && sh_cmd_buf[2] == 'd' && sh_cmd_buf[3] == 'f' && sh_cmd_buf[4] == 'd' && sh_cmd_buf[5] == 'd' && sh_cmd_buf[6] == ' ')
+{
+    ext_cmd_mkdir(&fdd_vol, 'A', sh_cmd_buf + 7);
+}
+else if (sh_cmd_buf[0] == 'r' && sh_cmd_buf[1] == 'm' && sh_cmd_buf[2] == 'f' && sh_cmd_buf[3] == 'd' && sh_cmd_buf[4] == 'd' && sh_cmd_buf[5] == ' ')
+{
+    ext_cmd_rm(&fdd_vol, sh_cmd_buf + 6);
+}
+else if (sh_cmd_buf[0] == 'c' && sh_cmd_buf[1] == 'p' && sh_cmd_buf[2] == 'f' && sh_cmd_buf[3] == 'd' && sh_cmd_buf[4] == 'd' && sh_cmd_buf[5] == ' ')
+{
+    cmd_cpfdd_to_hdd(sh_cmd_buf + 6);
+}
+else if (sh_cmd_buf[0] == 'c' && sh_cmd_buf[1] == 'p' && sh_cmd_buf[2] == ' ')
+{
+    cmd_cp_advanced(sh_cmd_buf + 3);
+}
+else if (sh_cmd_buf[0] == 'm' && sh_cmd_buf[1] == 'k' && sh_cmd_buf[2] == 'd' && sh_cmd_buf[3] == 'i' && sh_cmd_buf[4] == 'r' && sh_cmd_buf[5] == 'u' && sh_cmd_buf[6] == 's' && sh_cmd_buf[7] == 'b' && sh_cmd_buf[8] == ' ')
+{
+    ext_cmd_mkdir(&usb_vol, 'U', sh_cmd_buf + 9);
+}
+else if (sh_cmd_buf[0] == 'm' && sh_cmd_buf[1] == 'k' && sh_cmd_buf[2] == 'd' && sh_cmd_buf[3] == 'u' && sh_cmd_buf[4] == 's' && sh_cmd_buf[5] == 'b' && sh_cmd_buf[6] == ' ')
+{
+    ext_cmd_mkdir(&usb_vol, 'U', sh_cmd_buf + 7);
+}
+else if (sh_cmd_buf[0] == 'c' && sh_cmd_buf[1] == 'd' && sh_cmd_buf[2] == 'u' && sh_cmd_buf[3] == 's' && sh_cmd_buf[4] == 'b' && (sh_cmd_buf[5] == ' ' || sh_cmd_buf[5] == '\0'))
+{
+    ext_cmd_cd(&usb_vol, 'U', sh_cmd_buf[5] == ' ' ? sh_cmd_buf + 6 : "\\");
+}
+else if (sh_cmd_buf[0] == 'r' && sh_cmd_buf[1] == 'm' && sh_cmd_buf[2] == 'u' && sh_cmd_buf[3] == 's' && sh_cmd_buf[4] == 'b' && sh_cmd_buf[5] == ' ')
+{
+    ext_cmd_rm(&usb_vol, sh_cmd_buf + 6);
+}
+else if (sh_cmd_buf[0] == 'c' && sh_cmd_buf[1] == 'p' && sh_cmd_buf[2] == 'u' && sh_cmd_buf[3] == 's' && sh_cmd_buf[4] == 'b' && sh_cmd_buf[5] == ' ')
+{
+    cmd_cpusb_to_hdd(sh_cmd_buf + 6);
+}
+else if (sh_cmd_buf[0] == 'c' && sh_cmd_buf[1] == 'p' && sh_cmd_buf[2] == ' ')
+{
+    cmd_cp_advanced(sh_cmd_buf + 3);
+}
+else if (sh_cmd_buf[0] == 'm' && sh_cmd_buf[1] == 'k' && sh_cmd_buf[2] == 'd' && sh_cmd_buf[3] == 'i' && sh_cmd_buf[4] == 'r' && sh_cmd_buf[5] == ' ')
+{
+    const char* arg = sh_cmd_buf + 6; while (*arg == ' ') arg++;
+    if (fat32_mkdir(&global_vol, arg)) sh_println("Utworzono katalog.");
+    else sh_println("Blad tworzenia katalogu.");
+}
+else if (sh_cmd_buf[0] == 'c' && sh_cmd_buf[1] == 'd' && (sh_cmd_buf[2] == ' ' || sh_cmd_buf[2] == '\0'))
+{
+    const char* arg = (sh_cmd_buf[2] == ' ') ? (sh_cmd_buf + 3) : "\\";
+    while (*arg == ' ') arg++;
+    if (*arg == '\0') arg = "\\";
+    if (fat32_cd(&global_vol, arg)) { sh_print("Sciezka: "); sh_println(global_vol.current_path); }
+    else sh_println("Nie znaleziono katalogu.");
+}
+else if (string_equals(sh_cmd_buf, "ls") || string_equals(sh_cmd_buf, "dir"))
+{
+    if (!global_vol.mounted) sh_println("Brak zamontowanego dysku.");
+    else
+    {
+        char names[32][16]; unsigned int sizes[32]; unsigned char is_dir[32];
+        int cnt = fs_list_current_dir(&global_vol, names, sizes, is_dir);
+        if (cnt == 0) sh_println("  (pusty katalog)");
+        for (int f = 0; f < cnt; f++) { sh_print(is_dir[f] ? "  <DIR> " : "        "); sh_println(names[f]); }
+    }
+}
+else if ((sh_cmd_buf[0] == 'r' && sh_cmd_buf[1] == 'm' && sh_cmd_buf[2] == ' ') || (sh_cmd_buf[0] == 'd' && sh_cmd_buf[1] == 'e' && sh_cmd_buf[2] == 'l' && sh_cmd_buf[3] == ' '))
+{
+    const char* arg = (sh_cmd_buf[0] == 'r') ? (sh_cmd_buf + 3) : (sh_cmd_buf + 4);
+    while (*arg == ' ') arg++;
+    if (fat32_write_file(&global_vol, arg, (const unsigned char*)"", 0)) sh_println("Usunieto plik.");
+    else sh_println("Nie znaleziono pliku.");
+}
+else if ((sh_cmd_buf[0] == 'c' && sh_cmd_buf[1] == 'a' && sh_cmd_buf[2] == 't' && sh_cmd_buf[3] == ' ') || (sh_cmd_buf[0] == 't' && sh_cmd_buf[1] == 'y' && sh_cmd_buf[2] == 'p' && sh_cmd_buf[3] == 'e' && sh_cmd_buf[4] == ' '))
+{
+    const char* arg = (sh_cmd_buf[0] == 'c') ? (sh_cmd_buf + 4) : (sh_cmd_buf + 5);
+    while (*arg == ' ') arg++;
+    static unsigned char cbuf[4096]; unsigned int rsz = 0;
+    if (fat32_read_file(&global_vol, arg, cbuf, 4095, &rsz)) { cbuf[rsz] = 0; sh_println((const char*)cbuf); }
+    else sh_println("Nie mozna odczytac pliku.");
 }
 else
 {

@@ -12,6 +12,25 @@ unsigned int framebuffer_width = 0;
 unsigned int framebuffer_height = 0;
 extern unsigned char _binary_logo_bmp_start[];
 extern unsigned char _binary_logo_bmp_end[];
+void fast_fill_rect(int x, int y, int w, int h, unsigned int color)
+{
+    if (!framebuffer || w <= 0 || h <= 0) return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > (int)framebuffer_width)  w = (int)framebuffer_width - x;
+    if (y + h > (int)framebuffer_height) h = (int)framebuffer_height - y;
+    if (w <= 0 || h <= 0) return;
+
+    unsigned char* row = (unsigned char*)framebuffer + (unsigned int)y * framebuffer_pitch + (unsigned int)x * 4;
+    for (int dy = 0; dy < h; dy++)
+    {
+        unsigned int* dst = (unsigned int*)row;
+        int cnt = w;
+        __asm__ volatile ("rep stosl" : "+D"(dst), "+c"(cnt) : "a"(color) : "memory");
+        row += framebuffer_pitch;
+    }
+}
+
 void put_pixel(int x, int y, unsigned int color);
 void load_bmp(int x, int y)
 {

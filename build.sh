@@ -88,6 +88,4 @@ echo "=============================="
 echo "       LOTOS OS GOTOWY!"
 echo "=============================="
 echo ""
-
-qemu-system-i386 -cdrom lotos.iso
-cp lotos.iso "/mnt/c/Users/pwiet/OneDrive/Pulpit/"
+[ -f dyskietka.img ] || dd if=/dev/zero of=dyskietka.img bs=512 count=2880 && [ -f usb.img ] || dd if=/dev/zero of=usb.img bs=1M count=64 && qemu-system-i386 -boot d -drive file=lotos.iso,media=cdrom,index=2 -device ich9-ahci,id=ahci -drive id=sata0,file=test_xp_disk.img,format=raw,if=none -device ide-hd,drive=sata0,bus=ahci.0 -fda dyskietka.img -usb -drive id=usbdisk,file=usb.img,format=raw,if=none -device usb-storage,drive=usbdisk
