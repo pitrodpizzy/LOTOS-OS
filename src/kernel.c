@@ -12,6 +12,45 @@ unsigned int framebuffer_width = 0;
 unsigned int framebuffer_height = 0;
 extern unsigned char _binary_logo_bmp_start[];
 extern unsigned char _binary_logo_bmp_end[];
+static unsigned int cpu_cycles_per_ms = 200000; // Domyslnie 200 MHz (AMD K6 / Pentium)
+
+void kernel_calibrate_tsc(void)
+{
+    // Kalibracja wzgledem kanalu 2 PIT (port 0x61, 15.085 us na cykl)
+    unsigned char p61;
+    __asm__ volatile ("inb $0x61, %0" : "=a"(p61));
+    __asm__ volatile ("outb %0, $0x61" : : "a"((unsigned char)((p61 | 1) & ~2)));
+
+    unsigned int lo1, hi1, lo2, hi2;
+    __asm__ volatile ("rdtsc" : "=a"(lo1), "=d"(hi1));
+    int ticks = 0, guard = 0;
+    unsigned char prev; __asm__ volatile ("inb $0x61, %0" : "=a"(prev)); prev &= 0x10;
+    while (ticks < 660 && guard++ < 500000) // ~10 ms
+    {
+        unsigned char cur; __asm__ volatile ("inb $0x61, %0" : "=a"(cur)); cur &= 0x10;
+        if (cur != prev) { prev = cur; ticks++; }
+    }
+    __asm__ volatile ("rdtsc" : "=a"(lo2), "=d"(hi2));
+    if (ticks >= 100 && lo2 > lo1)
+        cpu_cycles_per_ms = (lo2 - lo1) / 10;
+    if (cpu_cycles_per_ms < 50000) cpu_cycles_per_ms = 200000;
+}
+
+void kernel_delay_ms(unsigned int ms)
+{
+    if (ms == 0) return;
+    unsigned int lo1, hi1, lo2, hi2;
+    unsigned int target = ms * cpu_cycles_per_ms;
+    __asm__ volatile ("rdtsc" : "=a"(lo1), "=d"(hi1));
+    while (1)
+    {
+        __asm__ volatile ("rdtsc" : "=a"(lo2), "=d"(hi2));
+        if ((lo2 - lo1) >= target) break;
+    }
+}
+
+void* memcpy(void* dst, const void* src, unsigned int n) { unsigned char* d = (unsigned char*)dst; const unsigned char* s = (const unsigned char*)src; while (n--) *d++ = *s++; return dst; }
+void* memset(void* dst, int c, unsigned int n) { unsigned char* d = (unsigned char*)dst; while (n--) *d++ = (unsigned char)c; return dst; }
 void fast_fill_rect(int x, int y, int w, int h, unsigned int color)
 {
     if (!framebuffer || w <= 0 || h <= 0) return;
@@ -770,13 +809,7 @@ void draw_string(int x, int y, const char* text, unsigned int color)
 
 void draw_full_square(int x, int y, int size, unsigned int color)
 {
-    for (int yy = 0; yy < size; yy++)
-    {
-        for (int xx = 0; xx < size; xx++)
-        {
-            put_pixel(x + xx, y + yy, color);
-        }
-    }
+    fast_fill_rect(x, y, size, size, color);
 }
 void draw_line(int x0, int y0, int x1, int y1, unsigned int color)
 {
@@ -1104,13 +1137,7 @@ void print_int(int n, int pos)
 }
 void clear_screen(unsigned int color)
 {
-    for (unsigned int y = 0; y < framebuffer_height; y++)
-    {
-        for (unsigned int x = 0; x < framebuffer_width; x++)
-        {
-            put_pixel(x, y, color);
-        }
-    }
+    fast_fill_rect(0, 0, (int)framebuffer_width, (int)framebuffer_height, color);
 }
 void beep(unsigned int frequency)
 {
@@ -1667,6 +1694,7 @@ if (tag->type == 8)
     );
 }
 init_font();
+kernel_calibrate_tsc();
 put_pixel(300, 300, 0x00FF0000);
 clear_screen(0x000000);   // czarny
 put_pixel(302, 300, 0x0000FF00);

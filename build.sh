@@ -49,23 +49,23 @@ echo "[2/9] Kompilacja logo.bmp..."
 objcopy -I binary -O elf32-i386 -B i386 logo.bmp logo.o || exit 1
 
 echo "[3/9] Kompilacja kernel.c..."
-gcc -m32 -ffreestanding -fno-pie -fno-stack-protector \
+gcc -m32 -O2 -march=i486 -mtune=i586 -ffreestanding -fno-pie -fno-stack-protector \
     -c src/kernel.c -o kernel.o || exit 1
 
 echo "[4/9] Kompilacja commands.c..."
-gcc -m32 -ffreestanding -fno-pie -fno-stack-protector \
+gcc -m32 -O2 -march=i486 -mtune=i586 -ffreestanding -fno-pie -fno-stack-protector \
     -c src/commands.c -o commands.o || exit 1
 
 echo "[5/9] Kompilacja games.c..."
-gcc -m32 -ffreestanding -fno-pie -fno-stack-protector \
+gcc -m32 -O2 -march=i486 -mtune=i586 -ffreestanding -fno-pie -fno-stack-protector \
     -c src/games.c -o games.o || exit 1
 
 echo "[6/9] Kompilacja usb.c..."
-gcc -m32 -ffreestanding -fno-pie -fno-stack-protector \
+gcc -m32 -O2 -march=i486 -mtune=i586 -ffreestanding -fno-pie -fno-stack-protector \
     -c src/usb.c -o usb.o || exit 1
 
 echo "[7/9] Kompilacja disk.c..."
-gcc -m32 -ffreestanding -fno-pie -fno-stack-protector \
+gcc -m32 -O2 -march=i486 -mtune=i586 -ffreestanding -fno-pie -fno-stack-protector \
     -c src/disk.c -o disk.o || exit 1
 
 echo "[8/9] Linkowanie..."
@@ -88,4 +88,5 @@ echo "=============================="
 echo "       LOTOS OS GOTOWY!"
 echo "=============================="
 echo ""
-[ -f dyskietka.img ] || dd if=/dev/zero of=dyskietka.img bs=512 count=2880 && [ -f usb.img ] || dd if=/dev/zero of=usb.img bs=1M count=64 && qemu-system-i386 -boot d -drive file=lotos.iso,media=cdrom,index=2 -device ich9-ahci,id=ahci -drive id=sata0,file=test_xp_disk.img,format=raw,if=none -device ide-hd,drive=sata0,bus=ahci.0 -fda dyskietka.img -usb -drive id=usbdisk,file=usb.img,format=raw,if=none -device usb-storage,drive=usbdisk
+[ -f dyskietka.img ] || dd if=/dev/zero of=dyskietka.img bs=512 count=2880 && [ -f usb.img ] || dd if=/dev/zero of=usb.img bs=1M count=64 && qemu-system-i386 -boot d -drive file=lotos.iso,media=cdrom,index=2 -device ich9-ahci,id=ahci -drive id=sata0,file=test_xp_disk.img,format=raw,if=none -device ide-hd,drive=sata0,bus=ahci.0 -fda dyskietka.img -usb -drive id=usbdisk,file=usb.img,format=raw,if=none -device usb-storage,drive=usbdisk -netdev user,id=net0,hostfwd=udp::7777-:7777 -device rtl8139,netdev=net0
+

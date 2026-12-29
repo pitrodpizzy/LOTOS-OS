@@ -6,8 +6,17 @@
 #include "notepad_ultra.h"
 #include "calc_ultra.h"
 #include "simcity.h"
+int ehci_bulk_out(int dev, int ep, int max_pkt, void* data, int len, int* toggle);
+int ehci_bulk_in(int dev, int ep, int max_pkt, void* data, int len, int* toggle);
 #include "usb_fs.h"
 #include "tex2d_engine.h"
+#include "net_pong.h"
+#include "net_stack.h"
+#include "lotos_animator.h"
+#include "lotos_mail.h"
+
+#include "super_mario.h"
+#include "lotos_basic.h"
 
 #include "lasm_help.h"
 
@@ -21,6 +30,7 @@ void chess_ultimate(void);
 void lotos_shell(void);
 
 #include "wolf3d.h"
+#include "spacewar.h"
 void lasm_ide(void);
 
 
@@ -432,13 +442,13 @@ int show_menu_box(int x, int y, int w, int h, const char* title,
 
         // 5. Obsługa klawiatury
         char k = 0;
-        while ((k = get_char()) == 0);
+        while ((k = sh_get_char()) == 0);
 
-        if (k == 'q') return 0; // Anuluj / Wyjdź
-        if (k == 'w') cursor = (cursor - 1 + item_count) % item_count;
-        if (k == 's') cursor = (cursor + 1) % item_count;
+        if (k == 'q' || k == 'Q' || k == 27) return 0;
+        if (k == 'w' || k == 'W' || k == SH_KEY_UP) cursor = (cursor - 1 + item_count) % item_count;
+        if (k == 's' || k == 'S' || k == SH_KEY_DOWN) cursor = (cursor + 1) % item_count;
 
-        if (k == 'a' || k == 'd')
+        if (k == 'a' || k == 'A' || k == SH_KEY_LEFT || k == 'd' || k == 'D' || k == SH_KEY_RIGHT)
         {
             int dir = (k == 'd') ? 1 : -1;
             int step = (items[cursor].step > 0) ? items[cursor].step : 1;
@@ -543,24 +553,38 @@ static void sh_init_font(void)
 }
 
 // Nowa funkcja rysująca pojedynczy znak z nowej czcionki sh_font
+extern unsigned int* framebuffer;
+extern unsigned int framebuffer_pitch;
+extern unsigned int framebuffer_width;
+extern unsigned int framebuffer_height;
+
 void sh_draw_glyph(int x, int y, char c, unsigned int fg, unsigned int bg)
 {
-    sh_init_font();
+    if (!sh_font_ready) sh_init_font();
+    if (!framebuffer) return;
     unsigned char idx = (unsigned char)c;
     if (idx >= 128) idx = '?';
 
-    int px_x = x * 8;
-    int px_y = y * 8;
+    unsigned int px_x = (unsigned int)(x * 8);
+    unsigned int px_y = (unsigned int)(y * 8);
+    if (px_x + 8 > framebuffer_width || px_y + 8 > framebuffer_height) return;
+
+    unsigned char* dst_row = (unsigned char*)framebuffer + px_y * framebuffer_pitch + px_x * 4;
+    const unsigned char* glyph = sh_font[idx];
 
     for (int row = 0; row < 8; row++)
     {
-        for (int col = 0; col < 8; col++)
-        {
-            if (sh_font[idx][row] & (1 << (7 - col)))
-                put_pixel(px_x + col, px_y + row, fg);
-            else
-                put_pixel(px_x + col, px_y + row, bg);
-        }
+        unsigned int* p = (unsigned int*)dst_row;
+        unsigned char bits = glyph[row];
+        p[0] = (bits & 0x80) ? fg : bg;
+        p[1] = (bits & 0x40) ? fg : bg;
+        p[2] = (bits & 0x20) ? fg : bg;
+        p[3] = (bits & 0x10) ? fg : bg;
+        p[4] = (bits & 0x08) ? fg : bg;
+        p[5] = (bits & 0x04) ? fg : bg;
+        p[6] = (bits & 0x02) ? fg : bg;
+        p[7] = (bits & 0x01) ? fg : bg;
+        dst_row += framebuffer_pitch;
     }
 }
 
@@ -597,32 +621,40 @@ int sh_shift = 0;
 static int sh_ext   = 0;
 
 // 3. Nowy sh_get_char() - obsługuje Shift, Strzałki, Enter, Backspace i Tab (stary get_char zostaje nietknięty!)
+volatile int sh_shift_down = 0;
+volatile unsigned char sh_key_down[128];
+
+static int sh_ctrl_down = 0;
+
 char sh_get_char(void)
 {
-    if (!keyboard_has_key())
+    unsigned char st64; __asm__ volatile ("inb $0x64, %0" : "=a"(st64));
+    if (!(st64 & 0x01))
+        return 0;
+    if (st64 & 0x20)
         return 0;
 
-    unsigned char sc = get_scancode();
-
+    unsigned char sc; __asm__ volatile ("inb $0x60, %0" : "=a"(sc));
     if (sc == 0xE0)
     {
         sh_ext = 1;
         return 0;
     }
 
+    if (sc < 0x80) sh_key_down[sc] = 1;
+    else sh_key_down[sc & 0x7F] = 0;
+
     if (sc & 0x80)
     {
         unsigned char rel = sc & 0x7F;
-        if (rel == 0x2A || rel == 0x36) sh_shift = 0;
+        if (rel == 0x2A || rel == 0x36) { sh_shift = 0; sh_shift_down = 0; }
+        if (rel == 0x1D) sh_ctrl_down = 0;
         sh_ext = 0;
         return 0;
     }
 
-    if (sc == 0x2A || sc == 0x36)
-    {
-        sh_shift = 1;
-        return 0;
-    }
+    if (sc == 0x2A || sc == 0x36) { sh_shift = 1; sh_shift_down = 1; return 0; }
+    if (sc == 0x1D) { sh_ctrl_down = 1; return 0; }
 
     if (sh_ext)
     {
@@ -634,10 +666,17 @@ char sh_get_char(void)
         return 0;
     }
 
-    if (sc == 0x01) return 27; // ESC
+    if (sc == 0x01) return 27;
     if (sc == 0x3B) return SH_KEY_F1;
     if (sc == 0x3C) return SH_KEY_F2;
     if (sc == 0x3D) return SH_KEY_F3;
+    if (sc == 0x3E) return 0x18;
+
+    if (sh_ctrl_down)
+    {
+        if (sc == 0x2E) return 3;
+        if (sc == 0x2F) return 22;
+    }
 
     if (sc < 128)
         return sh_shift ? sh_keymap_shift[sc] : sh_keymap_normal[sc];
@@ -645,6 +684,17 @@ char sh_get_char(void)
     return 0;
 }
 
+static char legacy_get_char_arrows(void)
+{
+    char c = sh_get_char();
+    if (c == SH_KEY_UP) return 'w';
+    if (c == SH_KEY_DOWN) return 's';
+    if (c == SH_KEY_LEFT) return 'a';
+    if (c == SH_KEY_RIGHT) return 'd';
+    if (c == '\n') return ' ';
+    if (c >= 'A' && c <= 'Z') return (char)(c + 32);
+    return c;
+}
 void supersnake(void);
 void supersaper(void);
 
@@ -1060,12 +1110,31 @@ draw_full_square(x, y, i, bkgcolor);
 
 draw_char(x, y, c, color);
 }
-void cb_draw_char(int x, int y, char c, unsigned int color, unsigned int bkgcolor )
+void cb_draw_char(int x, int y, char c, unsigned int color, unsigned int bkgcolor)
 {
-int i = 8;
-draw_full_square(x * 8, y * 8, i, bkgcolor);
+    if (!framebuffer) return;
+    unsigned char idx = (unsigned char)c;
+    if (idx >= 128) idx = '?';
+    unsigned int px_x = (unsigned int)(x * 8);
+    unsigned int px_y = (unsigned int)(y * 8);
+    if (px_x + 8 > framebuffer_width || px_y + 8 > framebuffer_height) return;
 
-draw_char(x * 8, y * 8, c, color);
+    unsigned char* dst_row = (unsigned char*)framebuffer + px_y * framebuffer_pitch + px_x * 4;
+    const unsigned char* glyph = font[idx];
+    for (int row = 0; row < 8; row++)
+    {
+        unsigned int* p = (unsigned int*)dst_row;
+        unsigned char bits = glyph[row];
+        p[0] = (bits & 0x80) ? color : bkgcolor;
+        p[1] = (bits & 0x40) ? color : bkgcolor;
+        p[2] = (bits & 0x20) ? color : bkgcolor;
+        p[3] = (bits & 0x10) ? color : bkgcolor;
+        p[4] = (bits & 0x08) ? color : bkgcolor;
+        p[5] = (bits & 0x04) ? color : bkgcolor;
+        p[6] = (bits & 0x02) ? color : bkgcolor;
+        p[7] = (bits & 0x01) ? color : bkgcolor;
+        dst_row += framebuffer_pitch;
+    }
 }
 void testcdc(void)
 {
@@ -1124,7 +1193,7 @@ char v = 0;
 int i = 0;
 while (1)
  {
- v = get_char();
+ v = legacy_get_char_arrows();
  if (v != 0)
   {
   i++;
@@ -1147,7 +1216,7 @@ char m = 0;
 char t = 0;
 while (1)
 {
-m = get_char();
+m = legacy_get_char_arrows();
 if (m != 0)
 {
 if (m == 'w'){
@@ -1344,7 +1413,7 @@ void supersnake(void)
 
             // Czekamy na wciśnięcie klawisza w menu
             char k = 0;
-            while ((k = get_char()) == 0);
+            while ((k = legacy_get_char_arrows()) == 0);
 
             if (k == 'q') return;
             if (k == ' ') break; // Start gry!
@@ -1402,7 +1471,7 @@ void supersnake(void)
         // ================= PĘTLA ROZGRYWKI =================
         while (!game_over)
         {
-            char key = get_char();
+            char key = legacy_get_char_arrows();
             if (key == 'w' && dir_y != 1)  { dir_x = 0;  dir_y = -1; }
             if (key == 's' && dir_y != -1) { dir_x = 0;  dir_y = 1;  }
             if (key == 'a' && dir_x != 1)  { dir_x = -1; dir_y = 0;  }
@@ -1518,7 +1587,7 @@ ss_text(50, 47, " [Q] WYJSCIE       ", 0x00CCCCCC, 0x00330000);
 scnconsole();
 while (1)
 {
-char end_k = get_char();
+char end_k = legacy_get_char_arrows();
 if (end_k == 'm') break;  // Wraca do menu ustawień
 if (end_k == 'q') return; // Wychodzi z gry
 }
@@ -1719,7 +1788,7 @@ void supersaper(void)
             scnconsole();
 
             char k = 0;
-            while ((k = get_char()) == 0);
+            while ((k = legacy_get_char_arrows()) == 0);
 
             if (k == 'q') return;
             if (k == ' ') break;
@@ -1810,7 +1879,7 @@ scnconsole(); // Zawsze raz na starcie wysyłamy całą planszę na ekran
 // ================= PĘTLA ROZGRYWKI =================
 while (game_state == 0)
 {
-char k = get_char();
+char k = legacy_get_char_arrows();
 if (k == 0) continue;
 if (k == 'q') break;
 int old_cx = cx;
@@ -1979,7 +2048,7 @@ ms_text(48, 2, " BUM! TRAFILES NA MINE! [M] Menu [Q] Wyjdz ", 0x00FFFFFF, 0x00CC
 scnconsole();
 while (1)
 {
-char end_k = get_char();
+char end_k = legacy_get_char_arrows();
 if (end_k == 'm') break;
 if (end_k == 'q') return;
 }
@@ -2296,7 +2365,7 @@ scnconsole();
 if (game_over)
 {
 char ek = 0;
-while ((ek = get_char()) == 0);
+while ((ek = legacy_get_char_arrows()) == 0);
 if (ek == 'm') break;  // Powrót do show_menu_box
 if (ek == 'q') return; // Wyjście do konsoli
 continue;
@@ -2345,7 +2414,7 @@ continue;
 }
 // Ruch człowieka
 char k = 0;
-while ((k = get_char()) == 0);
+while ((k = legacy_get_char_arrows()) == 0);
 if (k == 'q') return;
 if (k == 'w' && cy > 0) cy--;
 if (k == 's' && cy < 7) cy++;
@@ -2616,7 +2685,7 @@ void pacman128(void)
 
             while (!level_done && lives > 0)
             {
-                char k = get_char();
+                char k = legacy_get_char_arrows();
                 if (k == 'q') return;
                 if (k == 'w') { next_dx = 0;  next_dy = -1; }
                 if (k == 's') { next_dx = 0;  next_dy = 1;  }
@@ -2772,7 +2841,7 @@ pm_text(50, 48, " [M] MENU  [Q] WYJSCIE ", 0x00CCCCCC, 0x00000000);
 scnconsole();
 while (1)
 {
-char ek = get_char();
+char ek = legacy_get_char_arrows();
 if (ek == 'm') break;
 if (ek == 'q') return;
 }
@@ -3192,7 +3261,7 @@ wc_text(px, 27, "[SPACJA] START PARTII!", 0x00000000, 0x0000FF00);
 wc_text(px, 30, "[Q] Wyjdz do menu", 0x00AAAAAA, 0x00000000);
 scnconsole();
 char ek = 0;
-while ((ek = get_char()) == 0);
+while ((ek = legacy_get_char_arrows()) == 0);
 if (ek == 'q') return;
 if (ek == ' ') break; // Rozpoczyna grę z ustawionej pozycji!
 if (ek == 'w' && cy > 0) cy--;
@@ -3358,7 +3427,7 @@ scnconsole();
 if (winner != 0)
 {
 char ek = 0;
-while ((ek = get_char()) == 0);
+while ((ek = legacy_get_char_arrows()) == 0);
 if (ek == 'm') break;
 if (ek == 'q') return;
 continue;
@@ -3445,7 +3514,7 @@ continue;
 }
 // Ruch człowieka
 char k = 0;
-while ((k = get_char()) == 0);
+while ((k = legacy_get_char_arrows()) == 0);
 if (k == 'q') return;
 if (k == 'w' && cy > 0) cy--;
 if (k == 's' && cy < bsize - 1) cy++;
@@ -4152,7 +4221,7 @@ scnconsole();
 if (winner != 0)
 {
 char ek = 0;
-while ((ek = get_char()) == 0);
+while ((ek = legacy_get_char_arrows()) == 0);
 if (ek == 'm') break;
 if (ek == 'q') return;
 continue;
@@ -4283,7 +4352,7 @@ continue;
 }
 // ================= RUCH CZŁOWIEKA =================
 char k = 0;
-while ((k = get_char()) == 0);
+while ((k = legacy_get_char_arrows()) == 0);
 if (k == 'q') return;
 if (k == 'w' && cy > 0 && ch_is_valid_sq(cx, cy - 1, rules.mode_4p)) cy--;
 if (k == 's' && cy < bsize - 1 && ch_is_valid_sq(cx, cy + 1, rules.mode_4p)) cy++;
@@ -5671,6 +5740,27 @@ if (sh_cmd_buf[0] == 'e' && sh_cmd_buf[1] == 'c' &&
 sh_cmd_buf[2] == 'h' && sh_cmd_buf[3] == 'o' && sh_cmd_buf[4] == ' ')
 {
 sh_println(sh_cmd_buf + 5);
+}
+else if (sh_cmd_buf[0]=='s' && sh_cmd_buf[1]=='e' && sh_cmd_buf[2]=='t' && sh_cmd_buf[3]=='i' && sh_cmd_buf[4]=='p' && sh_cmd_buf[5]==' ') { cmd_setip(sh_cmd_buf + 6); }
+else if (sh_cmd_buf[0]=='c' && sh_cmd_buf[1]=='p' && sh_cmd_buf[2]=='l' && sh_cmd_buf[3]=='a' && sh_cmd_buf[4]=='n' && (sh_cmd_buf[5]==' ' || sh_cmd_buf[5]==0)) { cmd_cplan(sh_cmd_buf + 5); }
+else if (string_equals(sh_cmd_buf, "ipconfig")) { cmd_ipconfig(); }
+else if (string_equals(sh_cmd_buf, "dhcp")) { cmd_dhcp(); }
+else if (sh_cmd_buf[0]=='p' && sh_cmd_buf[1]=='i' && sh_cmd_buf[2]=='n' && sh_cmd_buf[3]=='g' && sh_cmd_buf[4]==' ') { cmd_ping(sh_cmd_buf + 5); }
+else if (string_equals(sh_cmd_buf, "lan") || string_equals(sh_cmd_buf, "netinfo"))
+{
+    cmd_lan_info();
+}
+else if (sh_cmd_buf[0] == 'l' && sh_cmd_buf[1] == 'a' && sh_cmd_buf[2] == 'n' && sh_cmd_buf[3] == 's' && sh_cmd_buf[4] == 'e' && sh_cmd_buf[5] == 'n' && sh_cmd_buf[6] == 'd' && sh_cmd_buf[7] == ' ')
+{
+    cmd_lan_send(sh_cmd_buf + 8);
+}
+else if (string_equals(sh_cmd_buf, "lanrecv"))
+{
+    cmd_lan_recv();
+}
+else if (sh_cmd_buf[0] == 'l' && sh_cmd_buf[1] == 'a' && sh_cmd_buf[2] == 'n' && sh_cmd_buf[3] == 'f' && sh_cmd_buf[4] == 'i' && sh_cmd_buf[5] == 'l' && sh_cmd_buf[6] == 'e' && sh_cmd_buf[7] == ' ')
+{
+    cmd_lan_send_file(sh_cmd_buf + 8);
 }
 else if (string_equals(sh_cmd_buf, "scusb"))
 {

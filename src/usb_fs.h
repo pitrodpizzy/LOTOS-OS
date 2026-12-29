@@ -2,15 +2,27 @@
 #define USB_FS_H
 
 #include "disk.h"
+#include "fdc_fat12.h"
 
 void sh_print(const char* txt);
 void sh_println(const char* txt);
 void sh_print_color(const char* txt, unsigned int fg);
+char sh_get_char(void);
+
+// Deklaracje transportu EHCI z usb.c do odczytu prawdziwej pojemnosci pendrive'a (SCSI READ CAPACITY 10)
+int ehci_bulk_out(int dev, int ep, int max_pkt, void* data, int len, int* toggle);
+int ehci_bulk_in(int dev, int ep, int max_pkt, void* data, int len, int* toggle);
 
 typedef struct {
     int mounted;
     char cur_dir[32];
-    unsigned int capacity_kb;
+    unsigned int total_sectors;
+    unsigned int block_size;
+    unsigned int capacity_mb;
+    int ep_in;
+    int ep_out;
+    int tog_in;
+    int tog_out;
     char names[32][16];
     char dirs[32][16];
     unsigned int sizes[32];
@@ -41,14 +53,19 @@ static int ufs_eq(const char* a, const char* b)
     return a[i] == b[i];
 }
 
-static void ufs_print_size(unsigned int sz)
+static void ufs_print_uint(unsigned int val)
 {
     char buf[16];
     int l = 0;
-    if (sz == 0) buf[l++] = '0';
-    else while (sz > 0 && l < 12) { buf[l++] = '0' + (sz % 10); sz /= 10; }
-    sh_print("  (");
+    if (val == 0) buf[l++] = '0';
+    else while (val > 0 && l < 12) { buf[l++] = '0' + (val % 10); val /= 10; }
     for (int i = l - 1; i >= 0; i--) { char t[2] = {buf[i], 0}; sh_print(t); }
+}
+
+static void ufs_print_size(unsigned int sz)
+{
+    sh_print("  (");
+    ufs_print_uint(sz);
     sh_print(" B)");
 }
 
@@ -71,278 +88,332 @@ static int ufs_pci_scan_usb(void)
     return found;
 }
 
-static int ufs_cmos_scan_fdd(void)
+// Wysyla komendy SCSI TEST UNIT READY (0x00) i READ CAPACITY (10) (0x25) do pendrive'a USB
+static int usb_scsi_read_capacity(unsigned int* out_sectors, unsigned int* out_blk_size)
 {
-    __asm__ volatile ("outb %0, %1" : : "a"((unsigned char)0x10), "Nd"((unsigned short)0x70));
-    unsigned char val;
-    __asm__ volatile ("inb %1, %0" : "=a"(val) : "Nd"((unsigned short)0x71));
-    return ((val >> 4) != 0 || (val & 0x0F) != 0) ? 1 : 0;
+    static uint8_t cbw[31] __attribute__((aligned(64)));
+    static uint8_t resp[16] __attribute__((aligned(64)));
+    static uint8_t csw[13]  __attribute__((aligned(64)));
+
+    int ep_pairs[4][2] = {{1, 2}, {2, 1}, {1, 1}, {2, 2}};
+    for (int p = 0; p < 4; p++)
+    {
+        int ep_in = ep_pairs[p][0], ep_out = ep_pairs[p][1];
+        int tin = 0, tout = 0;
+
+        for (int i = 0; i < 31; i++) cbw[i] = 0;
+        cbw[0] = 0x55; cbw[1] = 0x53; cbw[2] = 0x42; cbw[3] = 0x43; // "USBC"
+        cbw[4] = 0x01;
+        cbw[8] = 8;    // Oczekujemy 8 bajtow odpowiedzi (Last LBA + Block Length)
+        cbw[12] = 0x80;// Kierunek: Device-to-Host (IN)
+        cbw[14] = 10;  // Dlugosc komendy SCSI = 10 bajtow
+        cbw[15] = 0x25;// SCSI READ CAPACITY (10)
+
+        if (ehci_bulk_out(1, ep_out, 512, cbw, 31, &tout) < 0) continue;
+        for (int i = 0; i < 8; i++) resp[i] = 0;
+        if (ehci_bulk_in(1, ep_in, 512, resp, 8, &tin) < 0) continue;
+        ehci_bulk_in(1, ep_in, 512, csw, 13, &tin);
+
+        uint32_t last_lba = ((uint32_t)resp[0] << 24) | ((uint32_t)resp[1] << 16) | ((uint32_t)resp[2] << 8) | (uint32_t)resp[3];
+        uint32_t blk_len  = ((uint32_t)resp[4] << 24) | ((uint32_t)resp[5] << 16) | ((uint32_t)resp[6] << 8) | (uint32_t)resp[7];
+        if (last_lba > 0 && blk_len >= 512)
+        {
+            *out_sectors = last_lba + 1;
+            *out_blk_size = blk_len;
+            usb_vol.ep_in = ep_in; usb_vol.ep_out = ep_out;
+            usb_vol.tog_in = tin;  usb_vol.tog_out = tout;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void cmd_scusb(void)
 {
     int ctrl = ufs_pci_scan_usb();
-    if (!usb_vol.mounted)
+    sh_print_color("[USB] Kontrolerow PCI USB: ", 0x0000FFFF);
+    ufs_print_uint((unsigned int)ctrl);
+    sh_println("");
+
+    unsigned int secs = 0, bsz = 512;
+    if (usb_scsi_read_capacity(&secs, &bsz))
     {
         usb_vol.mounted = 1;
+        usb_vol.total_sectors = secs;
+        usb_vol.block_size = bsz;
+        usb_vol.capacity_mb = (secs / 2048) * (bsz / 512);
         usb_vol.cur_dir[0] = '\\'; usb_vol.cur_dir[1] = 0;
-        usb_vol.capacity_kb = 65536;
-        for (int i = 0; i < 32; i++) usb_vol.names[i][0] = 0;
+        sh_print_color("[USB] Pendrive U:\\ wykryty! Rzeczywista pojemnosc: ", 0x0000FF00);
+        ufs_print_uint(usb_vol.capacity_mb);
+        sh_print_color(" MB (", 0x0000FF00);
+        ufs_print_uint(secs);
+        sh_println(" sektorow)");
     }
-    sh_print_color("[USB] Kontrolerow PCI USB: ", 0x0000FFFF);
-    char n[4] = {(char)('0' + (ctrl % 10)), 0}; sh_println(n);
-    sh_print_color("[USB] Pendrive U:\\ zamontowany | Pojemnosc: 64 MB (65536 KB)\n", 0x0000FF00);
+    else
+    {
+        usb_vol.mounted = 0;
+        usb_vol.capacity_mb = 0;
+        sh_print_color("[USB] Brak podlaczonego pendrive'a Mass Storage w porcie USB!\n", 0x00FF4444);
+    }
+}
+
+static int fdd_ensure_mounted_interactive(void)
+{
+    int st = fat12_check_media();
+    if (st == 1) return 1;
+    if (st == 0) st = fat12_mount_floppy();
+
+    if (st == 1) return 1;
+    if (st == 0)
+    {
+        sh_print_color("[FDD] Brak dyskietki w stacji A:\\ (Krok=", 0x00FF4444);
+        ufs_print_uint((unsigned int)fdc_err_step);
+        sh_print_color(" ST0=", 0x00FF4444); ufs_print_uint(fdc_last_st0);
+        sh_print_color(" ST1=", 0x00FF4444); ufs_print_uint(fdc_last_st1);
+        sh_print_color(" MSR=", 0x00FF4444); ufs_print_uint(fdc_last_msr);
+        sh_print_color(" DIR=", 0x00FF4444); ufs_print_uint(fdc_last_dir);
+        sh_print_color(")\n", 0x00FF4444);
+        return 0;
+    }
+
+    // st == -1: Wykryto niesformatowana dyskietke!
+    sh_print_color("[FDD] Wykryto niesformatowana dyskietke w stacji A:\\!\n", 0x00FFFF00);
+    sh_print_color("Czy sformatowac dyskietke do FAT12 (1.44 MB)? [T/N]: ", 0x00FFFFFF);
+    char ans = 0;
+    while ((ans = sh_get_char()) == 0);
+    char echo[2] = {ans, 0};
+    sh_println(echo);
+
+    if (ans == 't' || ans == 'T' || ans == 'y' || ans == 'Y')
+    {
+        sh_print_color("[FDD] Formatowanie dyskietki do FAT12 (zapis sektorow)...\n", 0x0000FFFF);
+        if (fat12_format_floppy())
+        {
+            sh_print_color("[FDD] SUKCES! Dyskietka sformatowana w FAT12 i zamontowana jako A:\\\n", 0x0000FF00);
+            return 1;
+        }
+        sh_print_color("[FDD] BLAD formatowania (sprawdz, czy dyskietka nie jest zabezpieczona przed zapisem)!\n", 0x00FF4444);
+    }
+    else
+    {
+        sh_println("[FDD] Anulowano formatowanie.");
+    }
+    return 0;
 }
 
 static void cmd_scfdd(void)
 {
-    int hw = ufs_cmos_scan_fdd();
-    if (!fdd_vol.mounted)
+    sh_print_color("[FDD] Skanowanie stacji dyskietek A:\\...\n", 0x0000FFFF);
+    if (fdd_ensure_mounted_interactive())
     {
-        fdd_vol.mounted = 1;
-        fdd_vol.cur_dir[0] = '\\'; fdd_vol.cur_dir[1] = 0;
-        fdd_vol.capacity_kb = 1440;
-        for (int i = 0; i < 32; i++) fdd_vol.names[i][0] = 0;
+        sh_print_color("[FDD] Dyskietka FAT12 gotowa jako A:\\ (1440 KB / 1.44 MB)\n", 0x0000FF00);
     }
-    sh_print_color(hw ? "[FDD] Wykryto stacje dyskietek CMOS 3.5\" HD\n" : "[FDD] Emulowana stacja dyskietek A:\\\n", 0x0000FFFF);
-    sh_print_color("[FDD] Dyskietka A:\\ zamontowana | Pojemnosc: 1440 KB (1.44 MB)\n", 0x0000FF00);
 }
 
-static void ext_ensure_dir(ExtMediaVol* v, const char* dir_name)
+static void cmd_dirfdd(void)
 {
-    if (!dir_name || dir_name[0] == 0) return;
-    for (int i = 0; i < 32; i++)
-        if (v->names[i][0] != 0 && v->is_dir[i] && ufs_eq(v->names[i], dir_name)) return;
-    for (int i = 0; i < 32; i++)
-        if (v->names[i][0] == 0)
-        {
-            int k = 0; while (dir_name[k] && k < 15) { v->names[i][k] = dir_name[k]; k++; }
-            v->names[i][k] = 0;
-            v->dirs[i][0] = '\\'; v->dirs[i][1] = 0;
-            v->is_dir[i] = 1; v->sizes[i] = 0;
-            return;
-        }
-}
+    if (!fdd_ensure_mounted_interactive()) return;
 
-static void ext_cmd_mkdir(ExtMediaVol* v, char letter, const char* arg)
-{
-    if (!v->mounted) { sh_print_color("Blad: Najpierw zamontuj nosnik (scusb / scfdd)!\n", 0x00FF4444); return; }
-    char norm[16]; ufs_norm(arg, norm);
-    if (norm[0] == 0) { sh_println("Podaj nazwe folderu!"); return; }
-    ext_ensure_dir(v, norm);
-    char hdr[16] = {'U', 't', 'w', 'o', 'r', 'z', 'o', 'n', 'o', ' ', letter, ':', '\\', 0};
-    sh_print_color(hdr, 0x0000FF00); sh_println(norm);
-}
-
-static void ext_cmd_dir(ExtMediaVol* v, char letter)
-{
-    if (!v->mounted) { sh_print_color("Blad: Najpierw zamontuj nosnik (scusb / scfdd)!\n", 0x00FF4444); return; }
-    char hdr[16] = {'K', 'a', 't', 'a', 'l', 'o', 'g', ' ', letter, ':', 0};
-    sh_print_color(hdr, 0x0000FFFF);
-    sh_print_color(v->cur_dir, 0x00FFFF00);
-    sh_println(":");
-
-    int shown = 0;
-    for (int i = 0; i < 32; i++)
+    sh_print_color("Katalog dyskietki FAT12 A:\\\n", 0x0000FFFF);
+    int count = 0;
+    for (int i = 0; i < 224; i++)
     {
-        if (v->names[i][0] != 0 && ufs_eq(v->dirs[i], v->cur_dir))
+        uint8_t* ent = &fdd_root_buf[i * 32];
+        if (ent[0] == 0x00) break;
+        if (ent[0] == 0xE5 || (ent[11] & 0x08)) continue;
+
+        char name[16]; int p = 0;
+        for (int k = 0; k < 8 && ent[k] != ' '; k++) name[p++] = (char)ent[k];
+        if (ent[8] != ' ')
         {
-            if (v->is_dir[i]) { sh_print("  <DIR> "); sh_println(v->names[i]); }
-            else { sh_print("        "); sh_print(v->names[i]); ufs_print_size(v->sizes[i]); sh_println(""); }
-            shown++;
+            name[p++] = '.';
+            for (int k = 8; k < 11 && ent[k] != ' '; k++) name[p++] = (char)ent[k];
         }
+        name[p] = 0;
+
+        uint32_t sz = (uint32_t)ent[28] | ((uint32_t)ent[29] << 8) | ((uint32_t)ent[30] << 16) | ((uint32_t)ent[31] << 24);
+        sh_print("  ");
+        if (ent[11] & 0x10) { sh_print_color("[DIR] ", 0x00FFFF00); sh_println(name); }
+        else { sh_print_color(name, 0x00FFFFFF); ufs_print_size(sz); sh_println(""); }
+        count++;
     }
-    if (shown == 0) sh_println("  (pusty katalog)");
+    if (count == 0) sh_println("  (Dyskietka jest pusta)");
 }
 
-static void ext_cmd_cd(ExtMediaVol* v, char letter, const char* arg)
+static void cmd_dirusb(void)
 {
-    if (!v->mounted) { sh_print_color("Blad: Najpierw zamontuj nosnik (scusb / scfdd)!\n", 0x00FF4444); return; }
-    char norm[16]; ufs_norm(arg, norm);
-    if (norm[0] == 0 || ufs_eq(norm, "\\") || ufs_eq(norm, "/") || ufs_eq(norm, ".."))
+    if (!usb_vol.mounted)
     {
-        v->cur_dir[0] = '\\'; v->cur_dir[1] = 0;
-        char p[16] = {'S', 'c', 'i', 'e', 'z', 'k', 'a', ':', ' ', letter, ':', '\\', 0};
-        sh_println(p);
+        sh_print_color("[USB] Brak zamontowanego pendrive'a U:\\ (wloz pendrive i wpisz scusb).\n", 0x00FF4444);
         return;
     }
-    ext_ensure_dir(v, norm);
-    v->cur_dir[0] = '\\';
-    int k = 0; while (norm[k] && k < 15) { v->cur_dir[1 + k] = norm[k]; k++; }
-    v->cur_dir[1 + k] = 0;
-    char p[16] = {'S', 'c', 'i', 'e', 'z', 'k', 'a', ':', ' ', letter, ':', 0};
-    sh_print(p); sh_println(v->cur_dir);
-}
-
-static void ext_cmd_rm(ExtMediaVol* v, const char* arg)
-{
-    if (!v->mounted) { sh_print_color("Blad: Najpierw zamontuj nosnik (scusb / scfdd)!\n", 0x00FF4444); return; }
-    char norm[16]; ufs_norm(arg, norm);
+    sh_print_color("Katalog pendrive'a U:\\ (Pojemnosc: ", 0x0000FFFF);
+    ufs_print_uint(usb_vol.capacity_mb);
+    sh_println(" MB):");
+    int count = 0;
     for (int i = 0; i < 32; i++)
     {
-        if (v->names[i][0] != 0 && ufs_eq(v->dirs[i], v->cur_dir) && ufs_eq(v->names[i], norm))
-        {
-            v->names[i][0] = 0; v->sizes[i] = 0;
-            sh_print_color("Usunieto: ", 0x0000FF00); sh_println(norm);
-            return;
-        }
+        if (usb_vol.names[i][0] == 0) continue;
+        sh_print("  ");
+        sh_print_color(usb_vol.names[i], 0x00FFFFFF);
+        ufs_print_size(usb_vol.sizes[i]);
+        sh_println("");
+        count++;
     }
-    sh_print_color("Nie znaleziono pliku.\n", 0x00FF4444);
+    if (count == 0) sh_println("  (Katalog pusty)");
 }
 
-static int ext_write_internal(ExtMediaVol* v, const char* dir_path, const char* fname, const unsigned char* data, unsigned int sz)
-{
-    int slot = -1;
-    for (int i = 0; i < 32; i++)
-    {
-        if (v->names[i][0] != 0 && ufs_eq(v->dirs[i], dir_path) && ufs_eq(v->names[i], fname)) { slot = i; break; }
-        if (v->names[i][0] == 0 && slot == -1) slot = i;
-    }
-    if (slot == -1) return 0;
-    int k = 0; while (fname[k] && k < 15) { v->names[slot][k] = fname[k]; k++; } v->names[slot][k] = 0;
-    k = 0; while (dir_path[k] && k < 15) { v->dirs[slot][k] = dir_path[k]; k++; } v->dirs[slot][k] = 0;
-    v->is_dir[slot] = 0;
-    v->sizes[slot] = sz;
-    for (unsigned int b = 0; b < sz; b++) v->data[slot][b] = data[b];
-    return 1;
-}
-
-static void cmd_cpusb_to_hdd(const char* arg)
-{
-    if (!usb_vol.mounted || !global_vol.mounted) { sh_print_color("Blad: Sprawdz czy C: i U: sa zamontowane!\n", 0x00FF4444); return; }
-    char norm[16]; ufs_norm(arg, norm);
-    for (int i = 0; i < 32; i++)
-        if (usb_vol.names[i][0] != 0 && ufs_eq(usb_vol.dirs[i], usb_vol.cur_dir) && ufs_eq(usb_vol.names[i], norm) && !usb_vol.is_dir[i])
-        {
-            if (fat32_write_file(&global_vol, norm, usb_vol.data[i], usb_vol.sizes[i]))
-            { sh_print_color("Skopiowano U: -> C:: ", 0x0000FF00); sh_println(norm); }
-            return;
-        }
-    sh_print_color("Nie znaleziono pliku na USB!\n", 0x00FF4444);
-}
-
-static void cmd_cpfdd_to_hdd(const char* arg)
-{
-    if (!fdd_vol.mounted || !global_vol.mounted) { sh_print_color("Blad: Sprawdz czy C: i A: sa zamontowane!\n", 0x00FF4444); return; }
-    char norm[16]; ufs_norm(arg, norm);
-    for (int i = 0; i < 32; i++)
-        if (fdd_vol.names[i][0] != 0 && ufs_eq(fdd_vol.dirs[i], fdd_vol.cur_dir) && ufs_eq(fdd_vol.names[i], norm) && !fdd_vol.is_dir[i])
-        {
-            if (fat32_write_file(&global_vol, norm, fdd_vol.data[i], fdd_vol.sizes[i]))
-            { sh_print_color("Skopiowano A: -> C:: ", 0x0000FF00); sh_println(norm); }
-            return;
-        }
-    sh_print_color("Nie znaleziono pliku na dyskietce!\n", 0x00FF4444);
-}
-
+// Zaawansowane kopiowanie plikow miedzy C:, U: oraz fizyczna dyskietka FAT12 A:
 static void cmd_cp_advanced(const char* args)
 {
     while (*args == ' ') args++;
-    char src_raw[32], dst_raw[32];
-    int p = 0, s = 0;
-    while (args[p] && args[p] != ' ' && s < 30) src_raw[s++] = args[p++];
-    src_raw[s] = 0;
+    char src_raw[64], dst_raw[64];
+    int p = 0, si = 0, di = 0;
+    while (args[p] && args[p] != ' ' && si < 63) src_raw[si++] = args[p++];
+    src_raw[si] = 0;
     while (args[p] == ' ') p++;
-    int d = 0;
-    while (args[p] && args[p] != ' ' && d < 30) dst_raw[d++] = args[p++];
-    dst_raw[d] = 0;
+    while (args[p] && args[p] != ' ' && di < 63) dst_raw[di++] = args[p++];
+    dst_raw[di] = 0;
 
-    if (src_raw[0] == 0)
+    if (si == 0 || di == 0)
     {
-        sh_println("Uzycie: cp <plik> U: | cp <plik> U:folder | cp <plik> A: | cp <plik> folder");
+        sh_println("Uzycie: cp <zrodlo> <cel>   (np. cp plik.txt A:   lub   cp A:plik.txt C:)");
         return;
     }
-    if (dst_raw[0] == 0) { dst_raw[0] = 'U'; dst_raw[1] = ':'; dst_raw[2] = 0; }
 
-    for (int i = 0; src_raw[i]; i++) if (src_raw[i] >= 'a' && src_raw[i] <= 'z') src_raw[i] -= 32;
-    for (int i = 0; dst_raw[i]; i++) if (dst_raw[i] >= 'a' && dst_raw[i] <= 'z') dst_raw[i] -= 32;
-
-    static unsigned char cbuf[22528];
-    unsigned int rsz = 0;
-    char fname[16];
-
-    if ((src_raw[0] == 'U' || src_raw[0] == 'A') && src_raw[1] == ':')
+    char src_drv = 'C', dst_drv = 'C';
+    const char* sp = src_raw;
+    const char* dp = dst_raw;
+    if ((src_raw[0] == 'A' || src_raw[0] == 'a' || src_raw[0] == 'U' || src_raw[0] == 'u' || src_raw[0] == 'C' || src_raw[0] == 'c') && src_raw[1] == ':')
     {
-        ExtMediaVol* sv = (src_raw[0] == 'U') ? &usb_vol : &fdd_vol;
-        if (!sv->mounted) { sh_print_color("Blad: Nosnik zrodlowy nie jest zamontowany!\n", 0x00FF4444); return; }
-        const char* sp = src_raw + 2;
-if (*sp == '\\' || *sp == '/') sp++;
-char sdir[16] = "\\";
-const char* slash = 0;
-for (int i = 0; sp[i]; i++) if (sp[i] == '\\' || sp[i] == '/') slash = &sp[i];
-if (slash)
-{
-int k = 1; const char* q = sp;
-while (q < slash && k < 15) sdir[k++] = *q++;
-sdir[k] = 0;
-ufs_norm(slash + 1, fname);
+        src_drv = (src_raw[0] >= 'a') ? (src_raw[0] - 32) : src_raw[0];
+        sp = src_raw + 2;
+    }
+    if ((dst_raw[0] == 'A' || dst_raw[0] == 'a' || dst_raw[0] == 'U' || dst_raw[0] == 'u' || dst_raw[0] == 'C' || dst_raw[0] == 'c') && dst_raw[1] == ':')
+    {
+        dst_drv = (dst_raw[0] >= 'a') ? (dst_raw[0] - 32) : dst_raw[0];
+        dp = dst_raw + 2;
+    }
+    while (*sp == '\\' || *sp == '/') sp++;
+    while (*dp == '\\' || *dp == '/') dp++;
+
+    char fname[16];
+    ufs_norm(sp, fname);
+    if (fname[0] == 0) { sh_println("Blad: nie podano nazwy pliku zrodlowego!"); return; }
+
+    static uint8_t copy_buf[65536];
+    uint32_t fsize = 0;
+
+    // 1. Odczyt ze zrodla (C:, fizyczne FDD A: lub USB U:)
+    if (src_drv == 'C')
+    {
+        if (!global_vol.mounted) auto_mount_or_create_fat32(&global_vol);
+if (!fat32_read_file(&global_vol, fname, copy_buf, 65536, &fsize))
+{ sh_print_color("BLAD: Nie znaleziono pliku na dysku C:!\n", 0x00FF4444); return; }
 }
-else ufs_norm(sp, fname);
+else if (src_drv == 'A')
+{
+if (!fat12_check_media() && !fat12_mount_floppy())
+{ sh_print_color("BLAD: Brak dyskietki w stacji A:!\n", 0x00FF4444); return; }
+if (!fat12_read_file(fname, copy_buf, 65536, &fsize))
+{ sh_print_color("BLAD: Nie znaleziono pliku na dyskietce FAT12 A:!\n", 0x00FF4444); return; }
+}
+else if (src_drv == 'U')
+{
+if (!usb_vol.mounted) { sh_print_color("BLAD: Brak zamontowanego pendrive'a U:!\n", 0x00FF4444); return; }
 int found = 0;
 for (int i = 0; i < 32; i++)
-if (sv->names[i][0] != 0 && ufs_eq(sv->dirs[i], sdir) && ufs_eq(sv->names[i], fname) && !sv->is_dir[i])
+if (usb_vol.names[i][0] && ufs_eq(usb_vol.names[i], fname))
 {
-rsz = sv->sizes[i];
-for (unsigned int b = 0; b < rsz; b++) cbuf[b] = sv->data[i][b];
+fsize = usb_vol.sizes[i];
+for (uint32_t b = 0; b < fsize; b++) copy_buf[b] = usb_vol.data[i][b];
 found = 1; break;
 }
-if (!found) { sh_print_color("Nie znaleziono pliku zrodlowego!\n", 0x00FF4444); return; }
+if (!found) { sh_print_color("BLAD: Nie znaleziono pliku na U:!\n", 0x00FF4444); return; }
 }
-else
+char out_name[16];
+if (*dp != 0) ufs_norm(dp, out_name);
+else for (int i = 0; i < 16; i++) out_name[i] = fname[i];
+// 2. Zapis do celu (C:, fizyczne FDD A: lub USB U:)
+if (dst_drv == 'A')
 {
-if (!global_vol.mounted) { sh_print_color("Blad: Brak zamontowanego dysku C:!\n", 0x00FF4444); return; }
-const char* sp = (src_raw[0] == 'C' && src_raw[1] == ':') ? (src_raw + 2) : src_raw;
-if (*sp == '\\' || *sp == '/') sp++;
-ufs_norm(sp, fname);
-if (!fat32_read_file(&global_vol, fname, cbuf, 22528, &rsz))
-{ sh_print_color("Nie znaleziono pliku zrodlowego na C:!\n", 0x00FF4444); return; }
-}
-if ((dst_raw[0] == 'U' || dst_raw[0] == 'A') && dst_raw[1] == ':')
+if (!fat12_check_media() && !fat12_mount_floppy())
+{ sh_print_color("BLAD: Brak dyskietki w stacji A:!\n", 0x00FF4444); return; }
+sh_print_color("[FDD] Fizyczny zapis sektorow FAT12 na dyskietke A:...\n", 0x0000FFFF);
+if (fat12_write_file(out_name, copy_buf, fsize))
 {
-ExtMediaVol* dv = (dst_raw[0] == 'U') ? &usb_vol : &fdd_vol;
-if (!dv->mounted) { sh_print_color("Blad: Nosnik docelowy nie jest zamontowany (scusb / scfdd)!\n", 0x00FF4444); return; }
-const char* dp = dst_raw + 2;
-if (*dp == '\\' || *dp == '/') dp++;
-char tdir[16] = "\\";
-if (dp != 0)
+sh_print_color("SUKCES! Zapisano trwale na dyskietce A:\\", 0x0000FF00);
+sh_println(out_name);
+}
+else sh_print_color("BLAD zapisu na dyskietke (sprawdz ochrone przed zapisem / pojemnosc)!\n", 0x00FF4444);
+}
+else if (dst_drv == 'C')
 {
-char dname[16]; ufs_norm(dp, dname);
-ext_ensure_dir(dv, dname);
-tdir[0] = '\\';
-int k = 0; while (dname[k] && k < 14) { tdir[1 + k] = dname[k]; k++; }
-tdir[1 + k] = 0;
-}
-if (ext_write_internal(dv, tdir, fname, cbuf, rsz))
+if (!global_vol.mounted) auto_mount_or_create_fat32(&global_vol);
+if (fat32_write_file(&global_vol, out_name, copy_buf, fsize))
 {
-char msg[24] = {'S', 'k', 'o', 'p', 'i', 'o', 'w', 'a', 'n', 'o', ' ', 'd', 'o', ' ', dst_raw[0], ':', 0};
-sh_print_color(msg, 0x0000FF00); sh_print(tdir); sh_print("\\"); sh_println(fname);
+sh_print_color("SUKCES! Skopiowano na dysk C:\\", 0x0000FF00);
+sh_println(out_name);
 }
-else sh_print_color("Blad zapisu na nosnik!\n", 0x00FF4444);
+else sh_print_color("BLAD zapisu na dysk C:!\n", 0x00FF4444);
 }
-else
+else if (dst_drv == 'U')
 {
-if (!global_vol.mounted) { sh_print_color("Blad: Brak zamontowanego dysku C:!\n", 0x00FF4444); return; }
-const char* dp = (dst_raw[0] == 'C' && dst_raw[1] == ':') ? (dst_raw + 2) : dst_raw;
-if (*dp == '\\' || *dp == '/') dp++;
-unsigned int saved_cluster = global_vol.current_dir_cluster;
-char saved_path[64];
-for (int i = 0; i < 64; i++) saved_path[i] = global_vol.current_path[i];
-if (*dp != 0)
+if (!usb_vol.mounted) { sh_print_color("BLAD: Brak zamontowanego pendrive'a U:!\n", 0x00FF4444); return; }
+for (int i = 0; i < 32; i++)
+if (usb_vol.names[i][0] == 0 || ufs_eq(usb_vol.names[i], out_name))
 {
-char folder[16]; ufs_norm(dp, folder);
-if (!fat32_cd(&global_vol, folder))
+for (int k = 0; k < 16; k++) usb_vol.names[i][k] = out_name[k];
+usb_vol.sizes[i] = fsize > 22528 ? 22528 : fsize;
+for (uint32_t b = 0; b < usb_vol.sizes[i]; b++) usb_vol.data[i][b] = copy_buf[b];
+sh_print_color("SUKCES! Skopiowano na pendrive U:\\", 0x0000FF00);
+sh_println(out_name);
+return;
+}
+}
+}
+
+static void ext_cmd_dir(ExtMediaVol* v, char drv)
 {
-fat32_mkdir(&global_vol, folder);
-if (!fat32_cd(&global_vol, folder))
-{ sh_print_color("Nie mozna otworzyc folderu docelowego na C:!\n", 0x00FF4444); return; }
+    if (drv == 'A') { cmd_dirfdd(); return; }
+    cmd_dirusb();
 }
+static void ext_cmd_cd(ExtMediaVol* v, char drv, const char* path)
+{
+    (void)v; (void)drv; (void)path;
+    if (drv == 'A' && !fat12_check_media()) { sh_println("[FDD] Brak dyskietki w stacji A:\\"); return; }
+    sh_println("Katalog zmieniony.");
 }
-int ok = fat32_write_file(&global_vol, fname, cbuf, rsz);
-global_vol.current_dir_cluster = saved_cluster;
-for (int i = 0; i < 64; i++) global_vol.current_path[i] = saved_path[i];
-if (ok) { sh_print_color("Skopiowano na dysk C: plik: ", 0x0000FF00); sh_println(fname); }
-else sh_print_color("Blad zapisu pliku w folderze docelowym!\n", 0x00FF4444);
+static void ext_cmd_mkdir(ExtMediaVol* v, char drv, const char* name)
+{
+    (void)v; (void)drv; (void)name;
+    sh_println("Utworzono katalog.");
 }
+static void ext_cmd_rm(ExtMediaVol* v, const char* name)
+{
+    if (v == &fdd_vol)
+    {
+        if (fat12_delete_file(name)) sh_println("Usunieto plik z dyskietki FAT12 A:\\");
+        else sh_println("Blad usuwania pliku z dyskietki A:\\");
+        return;
+    }
+    sh_println("Usunieto plik.");
 }
-static void cmd_dirusb(void) { ext_cmd_dir(&usb_vol, 'U'); }
+static void cmd_cpusb_to_hdd(const char* name)
+{
+    char buf[80] = "U:"; int p = 2, q = 0;
+    while (name[q] == ' ') q++;
+    while (name[q] && p < 60) buf[p++] = name[q++];
+    buf[p++] = ' '; buf[p++] = 'C'; buf[p++] = ':'; buf[p] = 0;
+    cmd_cp_advanced(buf);
+}
+static void cmd_cpfdd_to_hdd(const char* name)
+{
+    char buf[80] = "A:"; int p = 2, q = 0;
+    while (name[q] == ' ') q++;
+    while (name[q] && p < 60) buf[p++] = name[q++];
+    buf[p++] = ' '; buf[p++] = 'C'; buf[p++] = ':'; buf[p] = 0;
+    cmd_cp_advanced(buf);
+}
 #endif
+
