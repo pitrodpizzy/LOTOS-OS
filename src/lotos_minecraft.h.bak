@@ -1,0 +1,505 @@
+#ifndef LOTOS_MINECRAFT_H
+#define LOTOS_MINECRAFT_H
+
+#include "tex2d_engine.h"
+#include "lotos_paint.h"
+
+extern unsigned int* framebuffer;
+extern unsigned int framebuffer_pitch;
+extern unsigned int framebuffer_width;
+extern unsigned int framebuffer_height;
+
+void sh_render_screen(int force_full);
+void kernel_delay_ms(unsigned int ms);
+extern volatile int sh_shift_down;
+extern volatile unsigned char sh_key_down[128];
+
+#define MC_WX 32
+#define MC_WY 16
+#define MC_WZ 32
+
+#define MC_VIEW_W 1024
+#define MC_VIEW_H 672
+#define MC_RAYS_X 256
+#define MC_RAYS_Y 168
+#define MC_SCALE  4
+
+static unsigned char mc_world[MC_WX][MC_WY][MC_WZ];
+static unsigned int mc_backbuf[MC_VIEW_W * MC_VIEW_H] __attribute__((aligned(16)));
+static unsigned int mc_tex[11][16][16];
+static unsigned int mc_tex_side[11][16][16];
+static unsigned int mc_tex_dark[11][16][16];
+
+static int mc_sin[360];
+static int mc_cos[360];
+static int mc_ready = 0;
+
+// Typy blokow:
+// 0=Powietrze, 1=Trawa, 2=Ziemia, 3=Kamien, 4=Drewno, 5=Liscie,
+// 6=Cegla, 7=Deski, 8=Woda, 9=Diament, 10=Lawa
+
+static void mc_init_engine(void)
+{
+    if (mc_ready) return;
+    mc_ready = 1;
+
+    for (int d = 0; d < 360; d++) {
+        int a = d % 360, sign = 1;
+        if (a >= 180) { a -= 180; sign = -1; }
+        int num = 4 * a * (180 - a), den = 40500 - a * (180 - a);
+        mc_sin[d] = sign * ((num * 1024) / (den ? den : 1));
+    }
+    for (int d = 0; d < 360; d++) mc_cos[d] = mc_sin[(d + 90) % 360];
+
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            int n = (x * 7 + y * 13) & 7;
+            // 1: Trawa (gora zielona, bok ziemia z trawa u gory)
+            mc_tex[1][x][y]      = (n < 3) ? 0x0033AA22 : ((n < 6) ? 0x00268818 : 0x0044CC33);
+            mc_tex_side[1][x][y] = (y < 4 + (x & 1)) ? 0x002E991E : ((n < 4) ? 0x006B4423 : 0x0058361A);
+
+            // 2: Ziemia
+            mc_tex[2][x][y] = mc_tex_side[2][x][y] = (n < 3) ? 0x006B4423 : ((n < 6) ? 0x0058361A : 0x007A502C);
+
+            // 3: Kamien
+            mc_tex[3][x][y] = mc_tex_side[3][x][y] = (n < 3) ? 0x00787C84 : ((n < 6) ? 0x0062666E : 0x008C9098);
+
+            // 4: Drewno (pien)
+            mc_tex[4][x][y]      = ((x - 8)*(x - 8) + (y - 8)*(y - 8) < 25) ? 0x00B88A44 : 0x004E3218;
+            mc_tex_side[4][x][y] = (x % 4 == 0) ? 0x003E2610 : 0x005C3A1C;
+
+            // 5: Liscie
+            mc_tex[5][x][y] = mc_tex_side[5][x][y] = ((x + y) & 1) ? 0x001E7A1E : 0x00145814;
+
+            // 6: Cegla
+            int mort = (y % 4 == 0) || (((y / 4) & 1) ? (x % 8 == 4) : (x % 8 == 0));
+            mc_tex[6][x][y] = mc_tex_side[6][x][y] = mort ? 0x00CCCCCC : ((n < 4) ? 0x00AA3322 : 0x008E2618);
+
+            // 7: Deski
+            mc_tex[7][x][y] = mc_tex_side[7][x][y] = (y % 4 == 0) ? 0x006E4820 : ((n < 4) ? 0x00A87438 : 0x0094642E);
+
+            // 8: Woda
+            mc_tex[8][x][y] = mc_tex_side[8][x][y] = ((x + y) % 5 == 0) ? 0x0044AAFF : 0x001866CC;
+
+            // 9: Ruda Diamentu
+            int dia = ((x >= 4 && x <= 6 && y >= 4 && y <= 6) || (x >= 10 && x <= 12 && y >= 9 && y <= 11));
+            mc_tex[9][x][y] = mc_tex_side[9][x][y] = dia ? 0x0000FFFF : mc_tex[3][x][y];
+
+            // 10: Lawa
+            mc_tex[10][x][y] = mc_tex_side[10][x][y] = ((x + y) % 3 == 0) ? 0x00FFFF00 : 0x00EE3300;
+
+            for (int b = 1; b <= 10; b++)
+                mc_tex_dark[b][x][y] = (mc_tex_side[b][x][y] >> 1) & 0x007F7F7F;
+        }
+    }
+}
+
+static unsigned int mc_rng = 202612;
+static int mc_rand(int min, int max)
+{
+    mc_rng = mc_rng * 1664525U + 1013904223U;
+    return min + (int)((mc_rng >> 8) % (unsigned int)(max - min + 1));
+}
+
+static void mc_num_str(int val, char* out)
+{
+    int l = 0, neg = 0;
+    if (val < 0) { neg = 1; val = -val; }
+    if (val == 0) out[l++] = '0';
+    else while (val > 0 && l < 10) { out[l++] = (char)('0' + (val % 10)); val /= 10; }
+    if (neg) out[l++] = '-';
+    for (int i = 0; i < l / 2; i++) { char t = out[i]; out[i] = out[l - 1 - i]; out[l - 1 - i] = t; }
+    out[l] = 0;
+}
+
+static void mc_generate_world(int seed)
+{
+    mc_rng = (unsigned int)(seed * 7919 + 133);
+    for (int x = 0; x < MC_WX; x++)
+        for (int y = 0; y < MC_WY; y++)
+            for (int z = 0; z < MC_WZ; z++)
+                mc_world[x][y][z] = 0;
+
+    for (int x = 0; x < MC_WX; x++) {
+        for (int z = 0; z < MC_WZ; z++) {
+            int h = 5 + ((mc_sin[(x * 18 + seed * 11) % 360] + mc_cos[(z * 18 + seed * 7) % 360]) >> 9);
+            if (h < 3) h = 3;
+            if (h > 10) h = 10;
+
+            for (int y = 0; y <= h; y++) {
+                if (y == 0) mc_world[x][y][z] = 3;
+                else if (y < h - 2) {
+                    int r = mc_rand(0, 100);
+                    mc_world[x][y][z] = (r < 5) ? 9 : ((r < 8) ? 10 : 3);
+                }
+                else if (y < h) mc_world[x][y][z] = 2;
+                else mc_world[x][y][z] = (h <= 4) ? 8 : 1;
+            }
+            if (h < 4) {
+                for (int wy = h + 1; wy <= 4; wy++) mc_world[x][wy][z] = 8;
+            }
+        }
+    }
+
+    // Sadzenie drzew na trawie
+    for (int t = 0; t < 16; t++) {
+        int tx = mc_rand(3, MC_WX - 4);
+        int tz = mc_rand(3, MC_WZ - 4);
+        int gy = -1;
+        for (int y = MC_WY - 6; y >= 3; y--) {
+            if (mc_world[tx][y][tz] == 1) { gy = y; break; }
+        }
+        if (gy != -1) {
+            for (int h = 1; h <= 3; h++) mc_world[tx][gy + h][tz] = 4;
+            for (int lx = -1; lx <= 1; lx++)
+                for (int lz = -1; lz <= 1; lz++)
+                    for (int ly = 3; ly <= 4; ly++)
+                        if (mc_world[tx + lx][gy + ly][tz + lz] == 0)
+                            mc_world[tx + lx][gy + ly][tz + lz] = 5;
+        }
+    }
+}
+
+static int mc_save_world(const char* fname)
+{
+    if (!global_vol.mounted || global_vol.fs_type != FS_FAT32_RW) auto_mount_or_create_fat32(&global_vol);
+    static unsigned char buf[8200];
+    buf[0] = 'M'; buf[1] = 'C'; buf[2] = 'W'; buf[3] = '1';
+    int p = 4;
+    for (int x = 0; x < MC_WX; x++)
+        for (int y = 0; y < MC_WY; y++)
+            for (int z = 0; z < MC_WZ; z++)
+                buf[p++] = mc_world[x][y][z];
+    return fat32_write_file(&global_vol, fname, buf, (unsigned int)p);
+}
+
+static int mc_load_world(const char* fname)
+{
+    if (!global_vol.mounted || global_vol.fs_type != FS_FAT32_RW) auto_mount_or_create_fat32(&global_vol);
+    static unsigned char buf[8200];
+    unsigned int rsz = 0;
+    if (!fat32_read_file(&global_vol, fname, buf, sizeof(buf), &rsz)) return 0;
+    if (rsz < 4 + MC_WX * MC_WY * MC_WZ || buf[0] != 'M' || buf[1] != 'C') return 0;
+    int p = 4;
+    for (int x = 0; x < MC_WX; x++)
+        for (int y = 0; y < MC_WY; y++)
+            for (int z = 0; z < MC_WZ; z++)
+                mc_world[x][y][z] = buf[p++];
+    return 1;
+}
+
+static int mc_hit_valid = 0;
+static int mc_hit_bx = 0, mc_hit_by = 0, mc_hit_bz = 0;
+static int mc_place_bx = 0, mc_place_by = 0, mc_place_bz = 0;
+
+// Renderuje pelny obraz 3D 1024x672 do podwójnego bufora mc_backbuf (zero migotania, 60 FPS na Pentium!)
+static void mc_render_3d(int px, int py, int pz, int yaw, int pitch)
+{
+    int cy = mc_cos[yaw], sy = mc_sin[yaw];
+    int cp = mc_cos[(pitch + 360) % 360], sp = mc_sin[(pitch + 360) % 360];
+
+    // Baza kamery 3D (wspolrzedne 16.8 -> 256 = 1 blok)
+    int fwd_x = (cy * cp) >> 10;
+    int fwd_y = sp;
+    int fwd_z = (sy * cp) >> 10;
+
+    int right_x = -sy;
+    int right_y = 0;
+    int right_z = cy;
+
+    int up_x = (-cy * sp) >> 10;
+    int up_y = cp;
+    int up_z = (-sy * sp) >> 10;
+
+    mc_hit_valid = 0;
+
+    for (int ry = 0; ry < MC_RAYS_Y; ry++) {
+        int v_cam = ((MC_RAYS_Y / 2 - ry) * 1024) / MC_RAYS_Y;
+        unsigned int sky_col = (v_cam > 0) ? (0x004488EE + ((v_cam >> 4) << 8)) : 0x00284820;
+
+        for (int rx = 0; rx < MC_RAYS_X; rx++) {
+            int u_cam = ((rx - MC_RAYS_X / 2) * 1360) / MC_RAYS_X;
+
+            int rdx = fwd_x + ((right_x * u_cam + up_x * v_cam) >> 10);
+            int rdy = fwd_y + ((right_y * u_cam + up_y * v_cam) >> 10);
+            int rdz = fwd_z + ((right_z * u_cam + up_z * v_cam) >> 10);
+            if (rdx == 0) rdx = 1;
+            if (rdy == 0) rdy = 1;
+            if (rdz == 0) rdz = 1;
+
+            int mx = px >> 8, my = py >> 8, mz = pz >> 8;
+            int adx = rdx < 0 ? -rdx : rdx;
+            int ady = rdy < 0 ? -rdy : rdy;
+            int adz = rdz < 0 ? -rdz : rdz;
+
+            int ddx = 65536 / (adx > 0 ? adx : 1);
+            int ddy = 65536 / (ady > 0 ? ady : 1);
+            int ddz = 65536 / (adz > 0 ? adz : 1);
+
+            int sx = (rdx < 0) ? -1 : 1;
+            int sy_s = (rdy < 0) ? -1 : 1;
+            int sz = (rdz < 0) ? -1 : 1;
+
+            int sdx = (rdx < 0) ? (((px - (mx << 8)) * ddx) >> 8) : (((((mx + 1) << 8) - px) * ddx) >> 8);
+            int sdy = (rdy < 0) ? (((py - (my << 8)) * ddy) >> 8) : (((((my + 1) << 8) - py) * ddy) >> 8);
+            int sdz = (rdz < 0) ? (((pz - (mz << 8)) * ddz) >> 8) : (((((mz + 1) << 8) - pz) * ddz) >> 8);
+
+            int hit = 0, side = 0;
+            for (int st = 0; st < 28; st++) {
+                if (sdx < sdy && sdx < sdz) { sdx += ddx; mx += sx; side = 0; }
+                else if (sdy < sdz)         { sdy += ddy; my += sy_s; side = 1; }
+                else                        { sdz += ddz; mz += sz; side = 2; }
+
+                if (mx < 0 || mx >= MC_WX || my < 0 || my >= MC_WY || mz < 0 || mz >= MC_WZ) break;
+                unsigned char b = mc_world[mx][my][mz];
+                if (b > 0) { hit = b; break; }
+            }
+
+            unsigned int col = sky_col;
+            if (hit > 0 && hit <= 10) {
+                int dist = (side == 0) ? (sdx - ddx) : ((side == 1) ? (sdy - ddy) : (sdz - ddz));
+                if (dist < 16) dist = 16;
+
+                // Srodkowy promien celownika zapisuje celowany blok i sciane do budowania!
+                if (rx == MC_RAYS_X / 2 && ry == MC_RAYS_Y / 2 && dist < 1400) {
+                    mc_hit_valid = 1;
+                    mc_hit_bx = mx; mc_hit_by = my; mc_hit_bz = mz;
+                    mc_place_bx = mx - (side == 0 ? sx : 0);
+                    mc_place_by = my - (side == 1 ? sy_s : 0);
+                    mc_place_bz = mz - (side == 2 ? sz : 0);
+                }
+
+                int hx = (px + ((rdx * dist) >> 8)) & 255;
+                int hy = (py + ((rdy * dist) >> 8)) & 255;
+                int hz = (pz + ((rdz * dist) >> 8)) & 255;
+                int tx = (side == 0) ? (hz >> 4) : (hx >> 4);
+                int ty = (side == 1) ? (hz >> 4) : (15 - (hy >> 4));
+
+                if (side == 1) col = mc_tex[hit][tx & 15][ty & 15];
+                else if (side == 0) col = mc_tex_side[hit][tx & 15][ty & 15];
+                else col = mc_tex_dark[hit][tx & 15][ty & 15];
+
+                // Podswietlenie krawedzi aktualnie celowanego bloku
+                if (mc_hit_valid && mx == mc_hit_bx && my == mc_hit_by && mz == mc_hit_bz) {
+                    if (tx == 0 || tx == 15 || ty == 0 || ty == 15) col = 0x00FFFF00;
+                }
+            }
+
+            // Zapis bloku 4x4 piksele do mc_backbuf
+            uint64_t c64 = ((uint64_t)col << 32) | col;
+            unsigned int base_idx = (unsigned int)(ry * MC_SCALE) * MC_VIEW_W + (unsigned int)(rx * MC_SCALE);
+            for (int dy = 0; dy < MC_SCALE; dy++) {
+                uint64_t* dst64 = (uint64_t*)(mc_backbuf + base_idx + (unsigned int)dy * MC_VIEW_W);
+                dst64[0] = c64;
+                dst64[1] = c64;
+            }
+        }
+    }
+}
+
+static int mc_can_stand(int nx, int ny, int nz)
+{
+    int rad = 68;
+    int x0 = (nx - rad) >> 8, x1 = (nx + rad) >> 8;
+    int z0 = (nz - rad) >> 8, z1 = (nz + rad) >> 8;
+    int y0 = (ny - 380) >> 8, y1 = (ny + 40) >> 8;
+
+    for (int x = x0; x <= x1; x++)
+        for (int y = y0; y <= y1; y++)
+            for (int z = z0; z <= z1; z++) {
+                if (x < 0 || x >= MC_WX || z < 0 || z >= MC_WZ) return 0;
+                if (y < 0) return 0;
+                if (y < MC_WY && mc_world[x][y][z] != 0 && mc_world[x][y][z] != 8) return 0;
+            }
+    return 1;
+}
+
+void lotos_minecraft_game(void)
+{
+    if (!framebuffer) return;
+    mc_init_engine();
+
+    int seed = 1;
+    while (1) {
+        tex2d_cls(0x00122814);
+        char sb[12]; mc_num_str(seed, sb);
+        const char* labels[4] = {
+            "1. NOWY SWIAT SURVIVAL / CREATIVE",
+            "2. WCZYTAJ SWIAT Z DYSKU (.MCW)",
+            "3. ZIARNO GENERATORA (SEED):",
+            "4. WYJSCIE DO KONSOLI"
+        };
+        const char* vals[4] = {"[ENTER]", "[ENTER]", sb, "[ESC]"};
+        int sel = 0;
+        int act = tex_window_dialog("LOTOS MINECRAFT 3D (60 FPS ZERO MIGOTANIA - PENTIUM)", labels, vals, 4, &sel);
+        if (act == -1 || (sel == 3 && act == 1)) { sh_render_screen(1); return; }
+        if (sel == 2 && (act == 1 || act == 2 || act == -2)) {
+            seed += (act == -2 ? -1 : 1);
+            if (seed < 1) seed = 999;
+        } else if (sel == 0 && act == 1) {
+            mc_generate_world(seed);
+            break;
+        } else if (sel == 1 && act == 1) {
+            static char fn[16] = "SWIAT1.MCW";
+            if (fs_file_dialog(0, "WCZYTAJ SWIAT MINECRAFT (.MCW)", fn) && mc_load_world(fn)) break;
+        }
+    }
+
+    int px = 16 * 256 + 128, pz = 16 * 256 + 128, py = 12 * 256;
+    int vy = 0, on_ground = 0, yaw = 0, pitch = -10;
+    int hotbar[9] = {1, 2, 3, 4, 5, 6, 7, 9, 10};
+    int slot = 0;
+    const char* bnames[11] = {"POWIETRZE","TRAWA","ZIEMIA","KAMIEN","DREWNO","LISCIE","CEGLA","DESKI","WODA","DIAMENT","LAWA"};
+    const unsigned int bcols[11] = {0,0x0033AA22,0x006B4423,0x00787C84,0x005C3A1C,0x001E7A1E,0x00AA3322,0x00A87438,0x001866CC,0x0000FFFF,0x00EE3300};
+
+    for (int i = 0; i < 128; i++) sh_key_down[i] = 0;
+    pt_mouse_enable();
+
+    int prev_lmb = 0, prev_rmb = 0, prev_mx = 512, prev_my = 384;
+    int dirty = 1, hud_dirty = 1;
+    const char* status = "[WASD] Ruch [SPACJA] Skok [Mysz/QE/RF] Kamera [LPM/Z] Kop [PPM/X] Buduj [1-9] Blok [F2] Zapis";
+
+    while (1) {
+        int dig_req = 0, build_req = 0;
+
+        if (pt_mouse_poll()) {
+            int dx = pt_mx - prev_mx;
+            int dy = pt_my - prev_my;
+            if (dx != 0 || dy != 0) {
+                yaw = (yaw + dx + 3600) % 360;
+                pitch -= dy;
+                if (pitch > 65) pitch = 65;
+                if (pitch < -65) pitch = -65;
+                dirty = 1;
+            }
+            if (pt_mx < 150 || pt_mx > 870 || pt_my < 150 || pt_my > 600) {
+                pt_mx = 512; pt_my = 384;
+            }
+            prev_mx = pt_mx; prev_my = pt_my;
+
+            if ((pt_mbtn & 1) && !prev_lmb) dig_req = 1;
+            if ((pt_mbtn & 2) && !prev_rmb) build_req = 1;
+            prev_lmb = (pt_mbtn & 1);
+            prev_rmb = (pt_mbtn & 2);
+        }
+
+        char k = 0;
+        while ((k = sh_get_char()) != 0) {
+            if (k == 27) { pt_mouse_disable(); sh_render_screen(1); return; }
+            if (k >= '1' && k <= '9') { slot = k - '1'; hud_dirty = 1; }
+            if (k == 'z' || k == 'Z') dig_req = 1;
+            if (k == 'x' || k == 'X') build_req = 1;
+            if (k == 'n' || k == 'N') { seed++; mc_generate_world(seed); px = 16*256+128; pz = 16*256+128; py = 12*256; dirty = 1; }
+            if (k == 0x16) {
+                pt_mouse_disable();
+                static char fn[16] = "SWIAT1.MCW";
+                if (fs_file_dialog(1, "ZAPISZ SWIAT MINECRAFT (.MCW)", fn))
+                    status = mc_save_world(fn) ? "SUKCES! Zapisano swiat na dysku FAT32!" : "BLAD zapisu!";
+                pt_mouse_enable();
+                dirty = 1; hud_dirty = 1;
+            } else if (k == 0x17) {
+                pt_mouse_disable();
+                static char fn[16] = "SWIAT1.MCW";
+                if (fs_file_dialog(0, "WCZYTAJ SWIAT MINECRAFT (.MCW)", fn) && mc_load_world(fn))
+                    status = "SUKCES! Wczytano swiat z dysku!";
+                pt_mouse_enable();
+                dirty = 1; hud_dirty = 1;
+            }
+        }
+
+        // Obrot klawiatura (Q/E oraz R/F)
+        if (sh_key_down[0x10] || sh_key_down[0x4B]) { yaw = (yaw + 355) % 360; dirty = 1; }
+        if (sh_key_down[0x12] || sh_key_down[0x4D]) { yaw = (yaw + 5) % 360; dirty = 1; }
+        if (sh_key_down[0x13]) { pitch += 3; if (pitch > 65) pitch = 65; dirty = 1; }
+        if (sh_key_down[0x21]) { pitch -= 3; if (pitch < -65) pitch = -65; dirty = 1; }
+
+        // Ruch WASD + Sprint
+        int spd = sh_shift_down ? 56 : 36;
+        int vx = 0, vz = 0;
+        if (sh_key_down[0x11] || sh_key_down[0x48]) { vx += (mc_cos[yaw] * spd) >> 10; vz += (mc_sin[yaw] * spd) >> 10; }
+        if (sh_key_down[0x1F] || sh_key_down[0x50]) { vx -= (mc_cos[yaw] * spd) >> 10; vz -= (mc_sin[yaw] * spd) >> 10; }
+        if (sh_key_down[0x1E]) { int la = (yaw + 270) % 360; vx += (mc_cos[la] * spd) >> 10; vz += (mc_sin[la] * spd) >> 10; }
+        if (sh_key_down[0x20]) { int ra = (yaw + 90) % 360;  vx += (mc_cos[ra] * spd) >> 10; vz += (mc_sin[ra] * spd) >> 10; }
+
+        if (vx != 0 && mc_can_stand(px + vx, py, pz)) { px += vx; dirty = 1; }
+        if (vz != 0 && mc_can_stand(px, py, pz + vz)) { pz += vz; dirty = 1; }
+
+        // Skok (SPACJA = skankod 0x39) + Grawitacja
+        if (sh_key_down[0x39] && on_ground) { vy = 76; on_ground = 0; }
+        vy -= 6;
+        if (vy < -90) vy = -90;
+        if (mc_can_stand(px, py + vy, pz)) {
+            py += vy;
+            on_ground = 0;
+            if (vy != 0) dirty = 1;
+        } else {
+            if (vy < 0) on_ground = 1;
+            vy = 0;
+        }
+        if (py < 300) { py = 12 * 256; vy = 0; dirty = 1; }
+
+        // Kopanie i budowanie blokow
+        if (dig_req && mc_hit_valid && mc_hit_by > 0) {
+            mc_world[mc_hit_bx][mc_hit_by][mc_hit_bz] = 0;
+            dirty = 1;
+        }
+        if (build_req && mc_hit_valid) {
+            if (mc_place_bx >= 0 && mc_place_bx < MC_WX && mc_place_by >= 0 && mc_place_by < MC_WY && mc_place_bz >= 0 && mc_place_bz < MC_WZ) {
+                if (mc_world[mc_place_bx][mc_place_by][mc_place_bz] == 0) {
+                    mc_world[mc_place_bx][mc_place_by][mc_place_bz] = (unsigned char)hotbar[slot];
+                    if (!mc_can_stand(px, py, pz))
+                        mc_world[mc_place_bx][mc_place_by][mc_place_bz] = 0;
+                    else
+                        dirty = 1;
+                }
+            }
+        }
+
+        // Renderowanie klatki 3D do mc_backbuf i kopiowanie na ekran bez migotania!
+        if (dirty) {
+            mc_render_3d(px, py, pz, yaw, pitch);
+            for (int y = 0; y < MC_VIEW_H; y++) {
+                unsigned int* dst = (unsigned int*)((unsigned char*)framebuffer + (unsigned int)y * framebuffer_pitch);
+                const unsigned int* src = mc_backbuf + (unsigned int)y * MC_VIEW_W;
+                int cnt = MC_VIEW_W;
+                __asm__ volatile ("rep movsl" : "+D"(dst), "+S"(src), "+c"(cnt) : : "memory");
+            }
+            // Celownik na srodku ekranu
+            tex2d_rect(504, 335, 16, 2, 0x00FFFFFF);
+            tex2d_rect(511, 328, 2, 16, 0x00FFFFFF);
+            dirty = 0;
+            hud_dirty = 1;
+        }
+
+        // Dolny pasek HUD (9 blokow + wspolrzedne X/Y/Z)
+        if (hud_dirty) {
+            hud_dirty = 0;
+            tex2d_rect(0, 672, 1024, 96, 0x00141822);
+            tex2d_rect(0, 672, 1024, 3, 0x0033AA22);
+
+            for (int i = 0; i < 9; i++) {
+                int sx = 180 + i * 74;
+                int b_id = hotbar[i];
+                tex2d_rect(sx, 682, 66, 48, (i == slot) ? 0x00FFFF00 : 0x002A3040);
+                tex2d_rect(sx + 4, 686, 58, 40, bcols[b_id]);
+                char nb[4] = {(char)('1' + i), 0};
+                draw_string(sx + 6, 688, nb, 0x00FFFFFF);
+            }
+
+            char bx_s[8], by_s[8], bz_s[8];
+            mc_num_str(px >> 8, bx_s); mc_num_str(py >> 8, by_s); mc_num_str(pz >> 8, bz_s);
+            draw_string(20, 686, "XYZ:", 0x0000FFFF);
+            draw_string(58, 686, bx_s, 0x0000FF00);
+            draw_string(90, 686, by_s, 0x0000FF00);
+            draw_string(122, 686, bz_s, 0x0000FF00);
+
+            draw_string(20, 710, "BLOK:", 0x00FFFF00);
+            draw_string(66, 710, bnames[hotbar[slot]], 0x00FFFFFF);
+
+            draw_string(20, 742, status, 0x00CCCCCC);
+        }
+
+        kernel_delay_ms(14);
+    }
+}
+#endif

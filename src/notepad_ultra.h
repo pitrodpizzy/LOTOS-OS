@@ -150,7 +150,7 @@ void notepad_ultra(void)
             }
         }
         // Ctrl+V (ASCII 22) -> Wklejanie
-        else if (0)
+        else if (raw_k == 22)
         {
             for (int c = 0; c < np_clip_len && len < NP_MAX_TEXT - 2; c++)
             {

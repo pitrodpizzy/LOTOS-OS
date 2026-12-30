@@ -12,11 +12,15 @@ int ehci_bulk_in(int dev, int ep, int max_pkt, void* data, int len, int* toggle)
 #include "tex2d_engine.h"
 #include "net_pong.h"
 #include "net_stack.h"
+#include "net_nat.h"
 #include "lotos_animator.h"
 #include "lotos_mail.h"
+#include "lotos_browser.h"
+#include "lotos_chat.h"
 
 #include "super_mario.h"
 #include "lotos_basic.h"
+#include "lotos_python.h"
 
 #include "lasm_help.h"
 
@@ -30,6 +34,9 @@ void chess_ultimate(void);
 void lotos_shell(void);
 
 #include "wolf3d.h"
+#include "backroom_explorer.h"
+#include "wolf3d_retro.h"
+#include "lotos_minecraft.h"
 #include "spacewar.h"
 void lasm_ide(void);
 
@@ -671,6 +678,8 @@ char sh_get_char(void)
     if (sc == 0x3C) return SH_KEY_F2;
     if (sc == 0x3D) return SH_KEY_F3;
     if (sc == 0x3E) return 0x18;
+    if (sc == 0x3F) return 0x19;
+    if (sc == 0x40) return 0x1A;
 
     if (sh_ctrl_down)
     {
@@ -809,10 +818,13 @@ static Command commands[] =
 {"supsnake", "supersnake", supersnake},
 {"supsaper", "Super Saper z opcjami", supersaper},
 {"reversi", "Gra Reversi (Othello)", reversi_game},
-{"reversi",   "Gra Reversi (Othello) z oknem opcji i CPU",        reversi_game},
 {"pacman", "Pac-Man 128 Poziomow", pacman128},
 {"warcaby", "Warcaby 8x8, 10x10 i Antywarcaby", warcaby_game},
 {"szachy", "Szachy Ultimate (4P, Kaczka, 960, Anty)", chess_ultimate},
+{"minecraft", "Minecraft 3D", lotos_minecraft_game},
+{"python", "LOTOS Python IDE (Pygame + lotos_shell)", lotos_python_ide},
+{"wolf3dretro", "Wolf3D Retro VGA Cross-Play", wolf3d_retro_game},
+{"backroomexplorer", "Backrooms Explorer Co-op 3D", backroom_explorer_game},
 {"shell",  "Nowa konsola LOTOS OS v2.0",               lotos_shell}
 
 };
@@ -857,7 +869,8 @@ static void command_help(void)
    // draw_string(10, y, "notepad    - LOTOS Notepad", 0x00FFFFFF); y += 16;
     draw_string(10, y, "logo       - wyswietl logo", 0x00FFFFFF); y += 16;
     //draw_string(10, y, "color      - zmiana koloru konsoli", 0x00FFFFFF); y += 16;
-draw_string(10, y, "games      - LOTOS Game Center", 0x00FFFFFF); y += 16;
+draw_string(10, y, "games            - LOTOS Game Center", 0x00FFFFFF); y += 16;
+    draw_string(10, y, "backroomexplorer - Backrooms Explorer 3D", 0x00FFFFFF); y += 16;
 draw_string(10, y, "3d         - animacja 3D", 0x10FFFDFF); y += 16;
 draw_string(10, y, "3d2        - 2 animacja 3D", 0x10FFFDFF); y += 16;
     console_x = 10;
@@ -4885,9 +4898,10 @@ MenuItem games_menu[] = {
 {"5. SZACHY ULTIMATE (4P/Duck)", MENU_ACTION, 0, 0, 0, 0, 0, chess_ultimate},
 {"6. SIMCITY (Budowa + Zapis) ", MENU_ACTION, 0, 0, 0, 0, 0, simcity_game},
 {"6. REVERSI (Othello vs CPU) ", MENU_ACTION, 0, 0, 0, 0, 0, reversi_game},
-{"7. TETRIS ULTRA v2 (Bot AI) ", MENU_ACTION, 0, 0, 0, 0, 0, tetris_ultra_game}
+{"7. TETRIS ULTRA v2 (Bot AI) ", MENU_ACTION, 0, 0, 0, 0, 0, tetris_ultra_game},
+{"8. BACKROOMS EXPLORER (3D)  ", MENU_ACTION, 0, 0, 0, 0, 0, backroom_explorer_game}
 };
-show_menu_box(22, 16, 84, 16, "LOTOS GAME CENTER - NOWE GRY", games_menu, 7, 0x00120C24, 0x006600AA);
+show_menu_box(22, 16, 84, 20, "LOTOS GAME CENTER - NOWE GRY", games_menu, 9, 0x00120C24, 0x006600AA);
 sh_render_screen(1);
 }
 #include "help_menu.h"

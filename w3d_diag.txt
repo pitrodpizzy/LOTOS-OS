@@ -1,0 +1,546 @@
+=== TEX2D_ENGINE.H DIALOG ===
+173-void tex2d_rect(int x, int y, int w, int h, unsigned int color)
+174-{
+175-    fast_fill_rect(x, y, w, h, color);
+176-}
+177-
+178-void tex2d_cls(unsigned int color)
+179-{
+180-    tex2d_init_defaults();
+181-    tex2d_rect(0, 0, 1024, 768, color);
+182-}
+183-
+184-// Pikselowy test kolizji AABB (zwraca 1 gdy obiekty sie przecinaja, niezaleznie od siatki!)
+185-int tex2d_collide_rect(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh)
+186-{
+187-    if (ax + aw <= bx || ax >= bx + bw) return 0;
+188-    if (ay + ah <= by || ay >= by + bh) return 0;
+189-    return 1;
+190-}
+191-
+192-int tex2d_poll_key(void)
+193-{
+194-    return (int)(unsigned char)sh_get_char();
+195-}
+196-
+197-// Nowoczesne okno dialogowe oparte na pikselach 1024x768
+198:int tex_window_dialog(const char* title, const char** labels, const char** values, int count, int* sel_out)
+199-{
+200-    int w = 580, h = 95 + count * 42;
+201-    int x = (1024 - w) / 2, y = (768 - h) / 2;
+202-    int cur = 0;
+203-
+204-    while (1)
+205-    {
+206-        tex2d_rect(x + 8, y + 8, w, h, 0x0004060A);
+207-        tex2d_rect(x, y, w, h, 0x00141C2E);
+208-        tex2d_rect(x, y, w, 34, 0x000055AA);
+209-        tex2d_rect(x, y + h - 4, w, 4, 0x000055AA);
+210-        tex2d_rect(x, y, 4, h, 0x000055AA);
+211-        tex2d_rect(x + w - 4, y, 4, h, 0x000055AA);
+212-
+213-        draw_string(x + 16, y + 10, title, 0x00FFFF00);
+214-
+215-        for (int i = 0; i < count; i++)
+216-        {
+217-            int ry = y + 52 + i * 42;
+218-            if (i == cur) tex2d_rect(x + 14, ry - 6, w - 28, 30, 0x00244880);
+219-            draw_string(x + 26, ry, labels[i], (i == cur) ? 0x00FFFF00 : 0x00FFFFFF);
+220-            if (values && values[i]) draw_string(x + 320, ry, values[i], 0x0000FF00);
+221-        }
+222-
+223-        char k = 0; while ((k = sh_get_char()) == 0);
+--
+227-        if (k == 'a' || k == 'A' || k == 0x13 || k == 'd' || k == 'D' || k == 0x14 || k == 10 || k == 13 || k == ' ')
+228-        {
+229-            if (sel_out) *sel_out = cur;
+230-            return (k == 'a' || k == 'A' || k == 0x13) ? -2 : ((k == 'd' || k == 'D' || k == 0x14) ? 2 : 1);
+231-        }
+232-    }
+233-}
+234-
+235-// ================= SNAKE V2 (NAPRAWIONY: PLYNNY RUCH BEZ MIGOTANIA I SMIECI) =================
+236-void snake_v2_game(void)
+237-{
+238-    tex2d_init_defaults();
+239-    int opt_speed = 1, opt_walls = 1, opt_fruits = 1;
+240-    const char* sp_lbl[3] = {"WOLNO (4 px/kl)", "SREDNIO (6 px/kl)", "TURBO (8 px/kl)"};
+241-    const int sp_px[3]    = {4, 6, 8};
+242-    const char* wl_lbl[2] = {"OTWARTA POLANA", "LABIRYNT CEGLANY"};
+243-    const char* fr_lbl[3] = {"2 OWOCE", "5 OWOCOW (MIX)", "8 OWOCOW (MIX)"};
+244-    const int fr_cnt[3]   = {2, 5, 8};
+245-
+246-    while (1)
+247-    {
+248-        tex2d_cls(0x000E2E14);
+249-        const char* labels[4] = {"1. Predkosc plynna:", "2. Arena / Przeszkody:", "3. Ilosc owocow:", ">>> START SNAKE V2 <<<"};
+250-        const char* vals[4]   = {sp_lbl[opt_speed], wl_lbl[opt_walls], fr_lbl[opt_fruits], "[ENTER]"};
+251-        int sel = 0;
+252:        int act = tex_window_dialog("SNAKE V2 - PLYNNY SILNIK PIKSELOWY (1024x768)", labels, vals, 4, &sel);
+253-        if (act == -1) { sh_render_screen(1); return; }
+254-        if (sel == 0 && (act == 2 || act == -2 || act == 1)) opt_speed = (opt_speed + (act == -2 ? 2 : 1)) % 3;
+255-        else if (sel == 1 && (act == 2 || act == -2 || act == 1)) opt_walls = !opt_walls;
+256-        else if (sel == 2 && (act == 2 || act == -2 || act == 1)) opt_fruits = (opt_fruits + (act == -2 ? 2 : 1)) % 3;
+257-        else if (sel == 3 && act == 1) break;
+258-    }
+259-
+260-    int spd = sp_px[opt_speed];
+261-    int step_gap = 16 / spd; // Odstep w klatkach miedzy kolejnymi segmentami 18x18 px
+262-    if (step_gap < 2) step_gap = 2;
+263-
+264-    static int hx[2400], hy[2400];
+265-    int seg_count = 5;
+266-    int px = 512, py = 384;
+267-    int vx = spd, vy = 0;
+268-
+269-    for (int i = 0; i < 2400; i++) { hx[i] = px - i * spd; hy[i] = py; }
+270-
+271-    // Przeszkody ceglane (wielokrotnosci 16 px)
+272-    int obs_x[8], obs_y[8], obs_w[8], obs_h[8], obs_cnt = 0;
+273-    if (opt_walls)
+274-    {
+275-        obs_x[0] = 208; obs_y[0] = 192; obs_w[0] = 240; obs_h[0] = 32;
+276-        obs_x[1] = 576; obs_y[1] = 544; obs_w[1] = 240; obs_h[1] = 32;
+277-        obs_x[2] = 208; obs_y[2] = 320; obs_w[2] = 32;  obs_h[2] = 192;
+=== WOLF3D.H LOBBY & NET ===
+48:static void w3d_gfx_options_ui(void)
+78:        int gact = tex_window_dialog("USTAWIENIA GRAFIKI (STRZALKI LEWO / PRAWO = ZMIANA SUWAKA)", glabels, gvals, 3, &gsel);
+348:int act = tex_window_dialog("WYBIERZ WIELKOSC MAPY (16x16 - 64x64)", opts, 0, 5, &sel);
+512:    draw_string(280, 298, "WPISZ ADRES IP HOSTA (np. 10.0.2.2):", 0x00FFFF00);
+949:            udp_send(W3D_DM_PORT, bcast_ip, W3D_DM_PORT, &probe, sizeof(probe));
+952:                    udp_send(W3D_DM_PORT, w3d_srv_list[i].ip, W3D_DM_PORT, &probe, sizeof(probe));
+988:                    status = "ZNALEZIONO AKTYWNE LOBBY! Nacisnij [ENTER] aby dolaczyc!";
+996:        draw_string(16, 10, "WOLF3D PRZEGLADARKA AKTYWNYCH LOBBY | TWOJE IP:", 0x00FFFF00);
+1064:static void w3d_dm_send(const uint8_t peer_ip[4], uint16_t peer_port, const W3DDeathmatchPkt* pkt)
+1068:    udp_send(W3D_DM_PORT, peer_ip, peer_port, pkt, sizeof(W3DDeathmatchPkt));
+1071:static int w3d_dm_recv(uint8_t out_sip[4], uint16_t* out_sport, W3DDeathmatchPkt* out_pkt)
+1116:            "4. DEATHMATCH INTERNET/LAN: HOST (UDP 7777)",
+1117:            "5. DEATHMATCH: PRZEGLADARKA LOBBY (Szukaj / Dolacz)",
+1127:        int act = tex_window_dialog("WOLFENSTEIN 3D - DUNGEON & DEATHMATCH UDP", labels, vals, 7, &sel);
+1129:        if (sel == 5 && (act == 1 || act == 2 || act == -2)) { w3d_gfx_options_ui(); continue; }
+1156:            if (!net_lan_init() || !net_link_up()) {
+1162:            if (!net_ip_configured) net_dhcp_discover();
+1166:                if (tex_window_dialog("WYBIERZ MAPE DO MECZU DEATHMATCH", m_opts, 0, 2, &m_sel) == -1) continue;
+1214:        draw_string(205, 230, "WOLF3D LOBBY | IP LAN:", 0x0000FFFF);
+1218:        draw_string(205, 275, dm_mode == 1 ? "HOST: Lobby widoczne w sieci! Oczekiwanie na gracza..." : "KLIENT: Laczenie z wybranym serwerem...", 0x00FFFF00);
+1227:                W3DLobbyBeacon bcn = {{'W','3','D','L'}, "LOTOS_HOST", (uint8_t)w3d_cur_w, {net_public_ip[0],net_public_ip[1],net_public_ip[2],net_public_ip[3]}, {net_my_ip[0],net_my_ip[1],net_my_ip[2],net_my_ip[3]}};
+1231:                udp_send(W3D_DM_PORT, bcast_ip4, W3D_DM_PORT, &bcn, sizeof(bcn));
+1233:                if (udp_recv(W3D_DM_PORT, sip, &sport, (uint8_t*)&rx, sizeof(rx), &rlen) && rlen >= sizeof(W3DDeathmatchPkt) && rx.magic[0] == 'W') {
+1236:                    w3d_dm_send(peer_ip, peer_port, &hello);
+1245:                            udp_send(W3D_DM_PORT, peer_ip, peer_port, mpkt, 1027);
+1252:                w3d_dm_send(peer_ip, peer_port, &hello);
+1254:                if (udp_recv(W3D_DM_PORT, sip, &sport, (uint8_t*)&rx, sizeof(rx), &rlen) && rlen >= sizeof(W3DDeathmatchPkt) && rx.magic[0] == 'W') {
+1334:            w3d_gfx_options_ui();
+1353:                        w3d_dm_send(peer_ip, peer_port, &cpkt);
+1491:if (dm_mode > 0) { W3DDeathmatchPkt dpkt = {{'W','3','D','M'}, 3, (int16_t)fx, (int16_t)fy, (int16_t)w3d_door_state[fx][fy], 0, 0, 0, 0}; w3d_dm_send(peer_ip, peer_port, &dpkt); }
+1507:if (dm_mode > 0) { W3DDeathmatchPkt gpkt = {{'W','3','D','M'}, 4, (int16_t)(px + vx), (int16_t)(py + vy), (int16_t)angle, (int16_t)hp, (int16_t)my_frags, 1, (uint8_t)gdmg, (int16_t)vx, (int16_t)vy, (uint8_t)gren_type}; w3d_dm_send(peer_ip, peer_port, &gpkt); }
+1543:w3d_dm_send(peer_ip, peer_port, &hitp);
+1557:if (dm_mode > 0) { int bvx = (w3d_cos_lut[angle] * 110) >> 10, bvy = (w3d_sin_lut[angle] * 110) >> 10; W3DDeathmatchPkt spkt = {{'W','3','D','M'}, 5, (int16_t)(px + bvx), (int16_t)(py + bvy), (int16_t)angle, (int16_t)hp, (int16_t)my_frags, 1, 0, (int16_t)bvx, (int16_t)bvy, (uint8_t)(cur_weapon >= 4 ? 10 : 7)}; w3d_dm_send(peer_ip, peer_port, &spkt); }
+1566:w3d_dm_send(peer_ip, peer_port, &txp);
+1569:for (int ulim = 0; ulim < 4 && w3d_dm_recv(sip, &sport, &rxp); ulim++) {
+   860	                if (--w3d_inv_cnt[sel] <= 0) { w3d_inv_type[sel] = 0; w3d_inv_cnt[sel] = 0; }
+   861	                if (held == sel) held = -1;
+   862	            }
+   863	        }
+   864	    }
+   865	}
+       
+       
+   866	typedef struct {
+   867	    char magic[4];
+   868	    char host_name[16];
+   869	    uint8_t map_dim;
+   870	    uint8_t pub_ip[4];
+   871	    uint8_t lan_ip[4];
+   872	} __attribute__((packed)) W3DLobbyBeacon;
+       
+   873	typedef struct {
+   874	    int active;
+   875	    char name[16];
+   876	    uint8_t ip[4];
+   877	    uint8_t dim;
+   878	    int is_saved;
+   879	} W3DServerEntry;
+       
+   880	static W3DServerEntry w3d_srv_list[12];
+       
+   881	static void w3d_load_saved_servers(void)
+   882	{
+   883	    for (int i = 0; i < 12; i++) w3d_srv_list[i].active = 0;
+   884	    if (!global_vol.mounted || global_vol.fs_type != FS_FAT32_RW) auto_mount_or_create_fat32(&global_vol);
+   885	    static uint8_t sbuf[512];
+   886	    unsigned int rsz = 0;
+   887	    if (fat32_read_file(&global_vol, "SERVERS.DAT", sbuf, 512, &rsz) && rsz >= 4) {
+   888	        int cnt = sbuf[0]; if (cnt > 8) cnt = 8;
+   889	        for (int i = 0; i < cnt && (4 + i * 24 + 24) <= (int)rsz; i++) {
+   890	            w3d_srv_list[i].active = 1;
+   891	            w3d_srv_list[i].is_saved = 1;
+   892	            for (int k = 0; k < 16; k++) w3d_srv_list[i].name[k] = (char)sbuf[4 + i * 24 + k];
+   893	            for (int k = 0; k < 4; k++)  w3d_srv_list[i].ip[k]   = sbuf[4 + i * 24 + 16 + k];
+   894	            w3d_srv_list[i].dim = sbuf[4 + i * 24 + 20];
+   895	        }
+   896	    }
+   897	}
+       
+   898	static void w3d_save_server_to_disk(const char* name, const uint8_t ip[4], uint8_t dim)
+   899	{
+   900	    if (!global_vol.mounted || global_vol.fs_type != FS_FAT32_RW) auto_mount_or_create_fat32(&global_vol);
+   901	    for (int i = 0; i < 8; i++) {
+   902	        if (w3d_srv_list[i].active && w3d_srv_list[i].is_saved &&
+   903	            w3d_srv_list[i].ip[0] == ip[0] && w3d_srv_list[i].ip[1] == ip[1] &&
+   904	            w3d_srv_list[i].ip[2] == ip[2] && w3d_srv_list[i].ip[3] == ip[3]) return;
+   905	    }
+   906	    for (int i = 0; i < 8; i++) {
+   907	        if (!w3d_srv_list[i].active || !w3d_srv_list[i].is_saved) {
+   908	            w3d_srv_list[i].active = 1; w3d_srv_list[i].is_saved = 1; w3d_srv_list[i].dim = dim;
+   909	            for (int k = 0; k < 15; k++) w3d_srv_list[i].name[k] = name[k];
+   910	            w3d_srv_list[i].name[15] = 0;
+   911	            for (int k = 0; k < 4; k++) w3d_srv_list[i].ip[k] = ip[k];
+   912	            break;
+   913	        }
+   914	    }
+   915	    static uint8_t sbuf[256];
+   916	    for (int i = 0; i < 256; i++) sbuf[i] = 0;
+   917	    int cnt = 0;
+   918	    for (int i = 0; i < 8; i++) {
+   919	        if (w3d_srv_list[i].active && w3d_srv_list[i].is_saved) {
+   920	            for (int k = 0; k < 16; k++) sbuf[4 + cnt * 24 + k] = (uint8_t)w3d_srv_list[i].name[k];
+   921	            for (int k = 0; k < 4; k++)  sbuf[4 + cnt * 24 + 16 + k] = w3d_srv_list[i].ip[k];
+   922	            sbuf[4 + cnt * 24 + 20] = w3d_srv_list[i].dim;
+   923	            cnt++;
+   924	        }
+   925	    }
+   926	    sbuf[0] = (uint8_t)cnt;
+   927	    fat32_write_file(&global_vol, "SERVERS.DAT", sbuf, (unsigned int)(4 + cnt * 24));
+   928	}
+       
+   929	static int w3d_lobby_browser_ui(char ip_input[20], uint8_t out_ip[4])
+   930	{
+   931	    w3d_load_saved_servers();
+   932	    net_nat_open_port(W3D_DM_PORT);
+   933	    int sel = 0, scan_t = 0;
+   934	    const char* status = "Skanowanie lobby... [ENTER] Dolacz | [I] Dodaj IP routera | [D] Usun | [ESC] Wroc";
+       
+   935	    while (1) {
+   936	        if (scan_t == 0) {
+   937	            uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+   938	            W3DLobbyBeacon probe = {{'W','3','D','Q'}, "SCANNER", 0, {0}, {0}};
+   939	            net_send_raw_eth(bcast, 0x88BA, &probe, sizeof(probe));
+   940	            uint8_t bcast_ip[4] = {255,255,255,255};
+   941	            udp_send(W3D_DM_PORT, bcast_ip, W3D_DM_PORT, &probe, sizeof(probe));
+   942	            for (int i = 0; i < 12; i++)
+   943	                if (w3d_srv_list[i].active && w3d_srv_list[i].is_saved)
+   944	                    udp_send(W3D_DM_PORT, w3d_srv_list[i].ip, W3D_DM_PORT, &probe, sizeof(probe));
+   945	        }
+   946	        scan_t = (scan_t + 1) % 25;
+       
+   947	        for (int p = 0; p < 6; p++) {
+   948	            uint8_t smac[6], sip[4] = {0}; uint16_t et = 0;
+   949	            static uint8_t raw[1520];
+   950	            uint16_t rlen = net_recv_raw_eth(smac, &et, raw, 1500);
+   951	            if (rlen == 0) break;
+   952	            if (et == ETH_TYPE_ARP) { arp_handle_incoming(raw, rlen); continue; }
+   953	            const W3DLobbyBeacon* b = 0;
+   954	            if (et == 0x88BA && rlen >= sizeof(W3DLobbyBeacon)) {
+   955	                b = (const W3DLobbyBeacon*)raw;
+   956	                for (int k = 0; k < 4; k++) sip[k] = b->lan_ip[k];
+   957	            } else if (et == ETH_TYPE_IPV4 && rlen >= 28 + sizeof(W3DLobbyBeacon) && raw[9] == IP_PROTO_UDP) {
+   958	                uint8_t ihl = (uint8_t)((raw[0] & 0x0F) * 4);
+   959	                uint16_t dp = ((uint16_t)raw[ihl + 2] << 8) | raw[ihl + 3];
+   960	                if (dp == W3D_DM_PORT && rlen >= ihl + 8 + sizeof(W3DLobbyBeacon)) {
+   961	                    b = (const W3DLobbyBeacon*)&raw[ihl + 8];
+   962	                    for (int k = 0; k < 4; k++) sip[k] = raw[12 + k];
+   963	                }
+   964	            }
+   965	            if (b && b->magic[0] == 'W' && b->magic[1] == '3' && b->magic[2] == 'D' && b->magic[3] == 'L') {
+   966	                int found = -1;
+   967	                for (int i = 0; i < 12; i++)
+   968	                    if (w3d_srv_list[i].active && w3d_srv_list[i].ip[0] == sip[0] && w3d_srv_list[i].ip[1] == sip[1] &&
+   969	                        w3d_srv_list[i].ip[2] == sip[2] && w3d_srv_list[i].ip[3] == sip[3]) { found = i; break; }
+   970	                if (found == -1) {
+   971	                    for (int i = 0; i < 12; i++) if (!w3d_srv_list[i].active) { found = i; break; }
+   972	                }
+   973	                if (found != -1) {
+   974	                    w3d_srv_list[found].active = 1;
+   975	                    w3d_srv_list[found].dim = b->map_dim;
+   976	                    for (int k = 0; k < 15; k++) w3d_srv_list[found].name[k] = b->host_name[k];
+   977	                    w3d_srv_list[found].name[15] = 0;
+   978	                    for (int k = 0; k < 4; k++) w3d_srv_list[found].ip[k] = sip[k];
+   979	                    status = "ZNALEZIONO AKTYWNE LOBBY! Nacisnij [ENTER] aby dolaczyc!";
+   980	                }
+   981	            }
+   982	        }
+       
+   983	        tex2d_cls(0x000A1020);
+   984	        tex2d_rect(0, 0, 1024, 36, 0x00004488);
+   985	        char my_pub_s[20]; net_format_ip(net_public_ip_ok ? net_public_ip : net_my_ip, my_pub_s);
+   986	        draw_string(16, 10, "WOLF3D PRZEGLADARKA AKTYWNYCH LOBBY | TWOJE IP:", 0x00FFFF00);
+   987	        draw_string(410, 10, my_pub_s, 0x0000FF00);
+       
+   988	        tex2d_rect(32, 48, 960, 28, 0x00182438);
+   989	        draw_string(44, 56, "[I] DODAJ IP ROUTERA ZNAJOMEGO (ZAPISZE SIE NA STALE)   |   [R] ODSWIEZ SKAN   |   [ESC] WROC", 0x0000FFFF);
+       
+   990	        for (int i = 0; i < 10; i++) {
+   991	            int ry = 88 + i * 56;
+   992	            tex2d_rect(32, ry, 960, 46, (i == sel) ? 0x001E3F7A : 0x00121A2E);
+   993	            if (w3d_srv_list[i].active) {
+   994	                char ip_s[20], dm_s[12];
+   995	                net_format_ip(w3d_srv_list[i].ip, ip_s);
+   996	                w3d_num_str(w3d_srv_list[i].dim > 0 ? w3d_srv_list[i].dim : 32, dm_s);
+   997	                draw_string(48, ry + 15, w3d_srv_list[i].is_saved ? "[ZAPISANY]" : "[WYKRYTY] ", w3d_srv_list[i].is_saved ? 0x00FFAA00 : 0x0000FF00);
+   998	                draw_string(145, ry + 15, w3d_srv_list[i].name, 0x00FFFFFF);
+   999	                draw_string(350, ry + 15, "IP:", 0x0000FFFF);
+  1000	                draw_string(382, ry + 15, ip_s, 0x0000FF00);
+  1001	                draw_string(580, ry + 15, "MAPA:", 0x0000FFFF);
+  1002	                draw_string(630, ry + 15, dm_s, 0x00FFFF00);
+  1003	                draw_string(655, ry + 15, "x", 0x00FFFF00);
+  1004	                draw_string(668, ry + 15, dm_s, 0x00FFFF00);
+  1005	                draw_string(760, ry + 15, "[ENTER = DOLACZ]", 0x0000FF88);
+  1006	            } else {
+  1007	                draw_string(48, ry + 15, "(wolny slot listy - wcisnij [I] aby dodac IP routera lub czekaj na wykrycie)", 0x00445566);
+  1008	            }
+  1009	        }
+  1010	        tex2d_rect(0, 736, 1024, 32, 0x00182438);
+  1011	        draw_string(16, 744, status, 0x0000FFFF);
+       
+  1012	        char k = sh_get_char();
+  1013	        if (k == 0) { kernel_delay_ms(20); continue; }
+  1014	        if (k == 27) return 0;
+  1015	        if (k == 'w' || k == 'W' || k == 0x11) sel = (sel + 9) % 10;
+  1016	        if (k == 's' || k == 'S' || k == 0x12) sel = (sel + 1) % 10;
+  1017	        if (k == 'r' || k == 'R') { scan_t = 0; status = "Ponowne skanowanie sieci..."; }
+  1018	        if (k == 'i' || k == 'I') {
+  1019	            if (w3d_prompt_ip_dialog(ip_input, out_ip)) {
+  1020	                w3d_save_server_to_disk("SERWER_WAN", out_ip, 32);
+  1021	                w3d_load_saved_servers();
+  1022	                status = "Zapisano adres routera na dysku! Wybierz go i wcisnij ENTER.";
+  1023	            }
+  1024	        }
+  1025	        if ((k == 'd' || k == 'D') && w3d_srv_list[sel].active) {
+  1026	            w3d_srv_list[sel].active = 0; w3d_srv_list[sel].is_saved = 0;
+  1027	            status = "Usunieto wpis z listy.";
+  1028	        }
+  1029	        if ((k == 10 || k == 13 || k == ' ') && w3d_srv_list[sel].active) {
+  1030	            for (int b = 0; b < 4; b++) out_ip[b] = w3d_srv_list[sel].ip[b];
+  1031	            return 1;
+  1032	        }
+  1033	    }
+  1034	}
+       
+       
+  1035	static char w3d_chat_log[3][64];
+  1036	static int  w3d_chat_timer = 0;
+       
+  1037	static void w3d_chat_push(const char* prefix, const char* txt)
+  1038	{
+  1039	    for (int i = 0; i < 2; i++)
+  1040	        for (int k = 0; k < 64; k++) w3d_chat_log[i][k] = w3d_chat_log[i + 1][k];
+  1041	    int p = 0;
+  1042	    for (int i = 0; prefix[i] && p < 62; i++) w3d_chat_log[2][p++] = prefix[i];
+  1043	    for (int i = 0; txt[i] && p < 62; i++) w3d_chat_log[2][p++] = txt[i];
+  1044	    w3d_chat_log[2][p] = 0;
+  1045	    w3d_chat_timer = 210; // ~7 sekund widocznosci
+  1046	}
+       
+  1047	static void w3d_dm_send(const uint8_t peer_ip[4], uint16_t peer_port, const W3DDeathmatchPkt* pkt)
+  1048	{
+  1049	    uint8_t bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+  1050	    net_send_raw_eth(bcast, 0x88B6, pkt, sizeof(W3DDeathmatchPkt));
+  1051	    udp_send(W3D_DM_PORT, peer_ip, peer_port, pkt, sizeof(W3DDeathmatchPkt));
+  1052	}
+       
+  1053	static int w3d_dm_recv(uint8_t out_sip[4], uint16_t* out_sport, W3DDeathmatchPkt* out_pkt)
+  1054	{
+  1055	    uint8_t smac[6]; uint16_t etype = 0;
+  1056	    static uint8_t raw[1520];
+  1057	    uint16_t rlen = net_recv_raw_eth(smac, &etype, raw, 1500);
+  1058	    if (rlen > 0) {
+  1059	        if (etype == 0x88B6 && rlen >= sizeof(W3DDeathmatchPkt)) {
+  1060	            const W3DDeathmatchPkt* p = (const W3DDeathmatchPkt*)raw;
+  1061	            if (p->magic[0] == 'W' && p->magic[1] == '3' && p->magic[2] == 'D' && p->magic[3] == 'M') {
+  1062	                *out_pkt = *p; if (out_sport) *out_sport = W3D_DM_PORT; return 1;
+  1063	            }
+  1064	        } else if (etype == ETH_TYPE_ARP) arp_handle_incoming(raw, rlen);
+  1065	        else if (etype == ETH_TYPE_IPV4 && rlen >= 28 && raw[9] == IP_PROTO_UDP) {
+  1066	            uint8_t ihl = (uint8_t)((raw[0] & 0x0F) * 4);
+  1067	            if (rlen >= ihl + 8 + sizeof(W3DDeathmatchPkt)) {
+  1068	                uint16_t dport = ((uint16_t)raw[ihl + 2] << 8) | raw[ihl + 3];
+  1069	                if (dport == W3D_DM_PORT) {
+  1070	                    const W3DDeathmatchPkt* p = (const W3DDeathmatchPkt*)&raw[ihl + 8];
+  1071	                    if (p->magic[0] == 'W' && p->magic[1] == '3' && p->magic[2] == 'D' && p->magic[3] == 'M') {
+  1072	                        for (int i = 0; i < 4; i++) out_sip[i] = raw[12 + i];
+  1073	                        if (out_sport) *out_sport = ((uint16_t)raw[ihl] << 8) | raw[ihl + 1];
+  1074	                        *out_pkt = *p; return 1;
+  1075	                    }
+  1076	                }
+  1077	            }
+  1078	        }
+  1079	    }
+  1080	    return 0;
+  1081	}
+       
+  1082	void wolf3d_game(void)
+  1083	{
+  1084	    if (!framebuffer) return;
+  1085	    w3d_init_assets();
+  1086	    int custom_loaded = 0, dm_mode = 0, arena_dim = 48;
+  1087	    uint8_t peer_ip[4] = {10, 0, 2, 2};
+  1088	    uint16_t peer_port = W3D_DM_PORT;
+  1089	    static char ip_input[20] = "10.0.2.2";
+       
+  1090	    while (1) {
+  1091	        tex2d_cls(0x00101420);
+  1092	        const char* labels[7] = {
+  1093	            "1. KAMPANIA DUNGEON (Pokonaj wrogow i Bossa)",
+  1094	            "2. WCZYTAJ MAPE GRACZA Z DYSKU (.W3D)",
+  1095	            "3. EDYTOR MAP (Wybierz rozmiar 16x16..64x64)",
+  1096	            "4. DEATHMATCH INTERNET/LAN: HOST (UDP 7777)",
+  1097	            "5. DEATHMATCH: PRZEGLADARKA LOBBY (Szukaj / Dolacz)",
+  1098	            "6. USTAWIENIA GRAFIKI (Suwaki: Strzalki Lewo/Prawo)",
+  1099	            "7. WYJSCIE DO KONSOLI"
+  1100	        };
+  1101	        const char* vals[7] = {
+  1102	            "[ENTER]", "[ENTER]", "[ENTER]", "[ENTER]", "[ENTER]",
+  1103	            w3d_res_lbl[w3d_res_idx],
+  1104	            "[ESC]"
+  1105	        };
+  1106	        int sel = 0;
+  1107	        int act = tex_window_dialog("WOLFENSTEIN 3D - DUNGEON & DEATHMATCH UDP", labels, vals, 7, &sel);
+  1108	        if (act == -1 || (sel == 6 && act == 1)) { sh_render_screen(1); return; }
+  1109	        if (sel == 5 && (act == 1 || act == 2 || act == -2)) { w3d_gfx_options_ui(); continue; }
+  1110	        if (sel == 0 && act == 1) { custom_loaded = 0; dm_mode = 0; break; }
+  1111	        if (sel == 1 && act == 1) {
+  1112	            static char fn[16] = "MAPA1.W3D";
+  1113	            if (fs_file_dialog(0, "WYBIERZ MAPE GRACZA (.W3D)", fn) && w3d_load_custom_map(fn)) { custom_loaded = 1; dm_mode = 0; break; }
+  1114	        }
+  1115	        if (sel == 2 && act == 1) {
+  1116	            if (!w3d_prompt_map_size(&arena_dim)) continue;
+  1117	            w3d_cur_w = arena_dim; w3d_cur_h = arena_dim;
+  1118	            w3d_reset_doors();
+  1119	            for (int x = 0; x < W3D_MAX_W; x++)
+  1120	                for (int y = 0; y < W3D_MAX_H; y++)
+  1121	                    w3d_map[x][y] = (x == 0 || y == 0 || x >= w3d_cur_w - 1 || y >= w3d_cur_h - 1) ? 1 : 0;
+  1122	            for (int i = 0; i < W3D_MAX_ENT; i++) w3d_ents[i].active = 0;
+  1123	            for (int i = 0; i < W3D_MAX_PROJ; i++) w3d_projs[i].active = 0;
+  1124	            w3d_start_gx = 2; w3d_start_gy = 2;
+  1125	            w3d_map_editor();
+  1126	            for (int bx = 0; bx < w3d_cur_w; bx++) { w3d_map[bx][0] = 1; w3d_map[bx][w3d_cur_h - 1] = 1; }
+  1127	            for (int by = 0; by < w3d_cur_h; by++) { w3d_map[0][by] = 1; w3d_map[w3d_cur_w - 1][by] = 1; }
+  1128	            if (w3d_start_gx < 1 || w3d_start_gx >= w3d_cur_w - 1) w3d_start_gx = 2;
+  1129	            if (w3d_start_gy < 1 || w3d_start_gy >= w3d_cur_h - 1) w3d_start_gy = 2;
+  1130	            w3d_map[w3d_start_gx][w3d_start_gy] = 0;
+  1131	            while (sh_get_char() != 0);
+  1132	            for (int ki = 0; ki < 128; ki++) sh_key_down[ki] = 0;
+  1133	            custom_loaded = 1; dm_mode = 0; break;
+  1134	        }
+  1135	        if ((sel == 3 || sel == 4) && act == 1) {
+  1136	            if (!net_lan_init() || !net_link_up()) {
+  1137	                tex2d_rect(262, 330, 500, 80, 0x00880000);
+  1138	                draw_string(285, 360, "BLAD: Brak karty sieciowej lub kabla LAN!", 0x00FFFF00);
+  1139	                while (sh_get_char() == 0);
+  1140	                continue;
+  1141	            }
+  1142	            if (!net_ip_configured) net_dhcp_discover();
+  1143	            if (sel == 3) {
+  1144	                int m_sel = 0;
+  1145	                const char* m_opts[2] = {"1. GENEROWANA ARENA DEATHMATCH (16x16..64x64)", "2. WCZYTAJ WLASNA MAPE Z DYSKU (.W3D)"};
+  1146	                if (tex_window_dialog("WYBIERZ MAPE DO MECZU DEATHMATCH", m_opts, 0, 2, &m_sel) == -1) continue;
+  1147	                if (m_sel == 1) {
+  1148	                    static char dm_fn[16] = "MAPA1.W3D";
+  1149	                    if (fs_file_dialog(0, "WYBIERZ MAPE DEATHMATCH (.W3D)", dm_fn) && w3d_load_custom_map(dm_fn)) custom_loaded = 1;
+  1150	                    else continue;
+  1151	                } else {
+  1152	                    if (!w3d_prompt_map_size(&arena_dim)) continue;
+  1153	                    custom_loaded = 0;
+  1154	                }
+  1155	                dm_mode = 1; break;
+  1156	            }
+  1157	            if (sel == 4 && w3d_lobby_browser_ui(ip_input, peer_ip)) { dm_mode = 2; break; }
+  1158	        }
+  1159	    }
+       
+  1160	    int level = 1, hp = 100, armor = 0, ammo = 50, score = 0, stamina = 100;
+  1161	    int gren_inv[14] = {0,0,0,0,0,0,0,0,0,0,0, 2, 1, 1}, gren_type = 11;
+  1162	    int cur_weapon = 1, has_weapons[7] = {0, 1, 0, 0, 0, 0, 0};
+  1163	    int active_slot = 0;
+  1164	    w3d_inv_reset();
+  1165	    int buff_speed = 0, buff_strength = 0, buff_jammer = 0, peer_jammed = 0;
+  1166	    int my_frags = 0, peer_frags = 0;
+  1167	    int px = (custom_loaded ? w3d_start_gx : 3) * 256 + 128;
+  1168	    int py = (custom_loaded ? w3d_start_gy : 15) * 256 + 128;
+  1169	    int angle = 0;
+       
+  1170	    if (dm_mode > 0) {
+  1171	        if (!custom_loaded) w3d_build_deathmatch_arena(arena_dim);
+  1172	        else {
+  1173	            for (int i = 0; i < W3D_MAX_PROJ; i++) w3d_projs[i].active = 0;
+  1174	            for (int i = W3D_MAX_ENT - 1; i >= 1; i--) w3d_ents[i] = w3d_ents[i - 1];
+  1175	            for (int i = 1; i < W3D_MAX_ENT; i++)
+  1176	                if (w3d_ents[i].active && (w3d_ents[i].type <= 2 || w3d_ents[i].type == 6)) w3d_ents[i].active = 0;
+  1177	            w3d_ents[0] = (W3DEntity){1, 1, 1, (w3d_cur_w - 4) * 256 + 128, (w3d_cur_h - 4) * 256 + 128, 100, 100, 92, 0, 0, 0, 0};
+  1178	        }
+  1179	        int far_sp = w3d_cur_w - 4;
+  1180	        if (dm_mode == 1) {
+  1181	            px = 3 * 256 + 128; py = 3 * 256 + 128; angle = 45;
+  1182	            w3d_ents[0].x = far_sp * 256 + 128; w3d_ents[0].y = far_sp * 256 + 128;
+  1183	        } else {
+  1184	            px = far_sp * 256 + 128; py = far_sp * 256 + 128; angle = 225;
+  1185	            w3d_ents[0].x = 3 * 256 + 128; w3d_ents[0].y = 3 * 256 + 128;
+  1186	        }
+  1187	        net_nat_open_port(W3D_DM_PORT);
+  1188	        char my_ip_txt[20]; net_format_ip(net_my_ip, my_ip_txt);
+  1189	        char pub_ip_txt[20]; net_format_ip(net_public_ip_ok ? net_public_ip : net_my_ip, pub_ip_txt);
+  1190	        tex2d_cls(0x000A1020);
+  1191	        tex2d_rect(180, 200, 664, 250, 0x00142038);
+  1192	        draw_string(205, 230, "WOLF3D LOBBY | IP LAN:", 0x0000FFFF);
+  1193	        draw_string(400, 230, my_ip_txt, 0x0000FF00);
+  1194	        draw_string(545, 230, "PUBLICZNE IP:", 0x00FFFF00);
+  1195	        draw_string(665, 230, pub_ip_txt, 0x0000FF00);
+  1196	        draw_string(205, 275, dm_mode == 1 ? "HOST: Lobby widoczne w sieci! Oczekiwanie na gracza..." : "KLIENT: Laczenie z wybranym serwerem...", 0x00FFFF00);
+  1197	        draw_string(205, 315, net_upnp_ok ? "PORT UDP 7777: OTWARTY AUTOMATYCZNIE (UPnP/NAT-PMP)" : "PORT UDP 7777: GOTOWY (STUN / HOLE PUNCHING)", 0x0000FF88);
+  1198	        draw_string(205, 370, "[ESC] Anuluj", 0x00FF6666);
+       
+  1199	        W3DDeathmatchPkt hello = {{'W','3','D','M'}, (uint8_t)(dm_mode == 1 ? 11 : 10), (int16_t)px, (int16_t)py, (int16_t)angle, 100, 0, 0, 0};
+  1200	        int attempts = 0, connected = 0;
+  1201	        while (!connected) {
+  1202	            if (sh_get_char() == 27) { sh_render_screen(1); return; }
+  1203	            if (dm_mode == 1) {
+  1204	                W3DLobbyBeacon bcn = {{'W','3','D','L'}, "LOTOS_HOST", (uint8_t)w3d_cur_w, {net_public_ip[0],net_public_ip[1],net_public_ip[2],net_public_ip[3]}, {net_my_ip[0],net_my_ip[1],net_my_ip[2],net_my_ip[3]}};
+  1205	                uint8_t bcast_l[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+  1206	                net_send_raw_eth(bcast_l, 0x88BA, &bcn, sizeof(bcn));
+  1207	                uint8_t bcast_ip4[4] = {255,255,255,255};
+  1208	                udp_send(W3D_DM_PORT, bcast_ip4, W3D_DM_PORT, &bcn, sizeof(bcn));
+  1209	                uint8_t sip[4]; uint16_t sport = 0, rlen = 0; W3DDeathmatchPkt rx;
+  1210	                if (udp_recv(W3D_DM_PORT, sip, &sport, (uint8_t*)&rx, sizeof(rx), &rlen) && rlen >= sizeof(W3DDeathmatchPkt) && rx.magic[0] == 'W') {
+  1211	                    for (int i = 0; i < 4; i++) peer_ip[i] = sip[i];
+  1212	                    peer_port = sport; w3d_ents[0].x = rx.x; w3d_ents[0].y = rx.y;
+  1213	                    w3d_dm_send(peer_ip, peer_port, &hello);
+  1214	                    uint8_t* mflat = (uint8_t*)w3d_map;
+  1215	                    uint8_t bcast_m[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+  1216	                    static uint8_t mpkt[1030];
+  1217	                    for (int rep = 0; rep < 3; rep++) {
+  1218	                        for (int p = 0; p < 4; p++) {
+  1219	                            mpkt[0] = (uint8_t)p; mpkt[1] = (uint8_t)w3d_cur_w; mpkt[2] = (uint8_t)w3d_cur_h;
+  1220	                            for (int b = 0; b < 1024; b++) mpkt[3 + b] = mflat[p * 1024 + b];
+  1221	                            net_send_raw_eth(bcast_m, 0x88B7, mpkt, 1027);
+  1222	                            udp_send(W3D_DM_PORT, peer_ip, peer_port, mpkt, 1027);
+  1223	                            kernel_delay_ms(6);
+  1224	                        }
+  1225	                    }
+  1226	                    connected = 1;
+  1227	                }
+  1228	            } else {
+  1229	                w3d_dm_send(peer_ip, peer_port, &hello);
+  1230	                uint8_t sip[4]; uint16_t sport = 0, rlen = 0; W3DDeathmatchPkt rx;
+  1231	                if (udp_recv(W3D_DM_PORT, sip, &sport, (uint8_t*)&rx, sizeof(rx), &rlen) && rlen >= sizeof(W3DDeathmatchPkt) && rx.magic[0] == 'W') {
+  1232	                    w3d_ents[0].x = rx.x; w3d_ents[0].y = rx.y;
+  1233	                    int got_parts = 0; uint8_t* mflat = (uint8_t*)w3d_map;
+  1234	                    for (int mw = 0; mw < 40 && got_parts < 15; mw++) {
+  1235	                        uint8_t mmac[6]; uint16_t met = 0; static uint8_t mraw[1520];
+  1236	                        uint16_t mlen = net_recv_raw_eth(mmac, &met, mraw, 1500);
+  1237	                        if (met == ETH_TYPE_IPV4 && mlen >= 28 + 1027 && mraw[9] == IP_PROTO_UDP) { mlen -= 28; for (int k = 0; k < mlen; k++) mraw[k] = mraw[28 + k]; met = 0x88B7; }
+  1238	                        if (mlen >= 1027 && met == 0x88B7 && mraw[0] < 4) {
+  1239	                            int p = mraw[0];
+  1240	if (mraw[1] >= 16 && mraw[1] <= 64) { w3d_cur_w = mraw[1]; w3d_cur_h = mraw[2]; }
+  1241	for (int b = 0; b < 1024; b++) mflat[p * 1024 + b] = mraw[3 + b];
+  1242	got_parts |= (1 << p);

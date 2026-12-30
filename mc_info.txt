@@ -1,0 +1,915 @@
+=== LOTOS_MINECRAFT.H ===
+     1	#ifndef LOTOS_MINECRAFT_H
+     2	#define LOTOS_MINECRAFT_H
+     3	
+     4	#include "tex2d_engine.h"
+     5	#include "lotos_paint.h"
+     6	
+     7	extern unsigned int* framebuffer;
+     8	extern unsigned int framebuffer_pitch;
+     9	extern unsigned int framebuffer_width;
+    10	extern unsigned int framebuffer_height;
+    11	
+    12	void sh_render_screen(int force_full);
+    13	void kernel_delay_ms(unsigned int ms);
+    14	extern volatile int sh_shift_down;
+    15	extern volatile unsigned char sh_key_down[128];
+    16	
+    17	#define MC_WX 32
+    18	#define MC_WY 16
+    19	#define MC_WZ 32
+    20	
+    21	#define MC_VIEW_W 1024
+    22	#define MC_VIEW_H 672
+    23	#define MC_RAYS_X 256
+    24	#define MC_RAYS_Y 168
+    25	#define MC_SCALE  4
+    26	
+    27	static unsigned char mc_world[MC_WX][MC_WY][MC_WZ];
+    28	static unsigned int mc_backbuf[MC_VIEW_W * MC_VIEW_H] __attribute__((aligned(16)));
+    29	static unsigned int mc_tex[11][16][16];
+    30	static unsigned int mc_tex_side[11][16][16];
+    31	static unsigned int mc_tex_dark[11][16][16];
+    32	
+    33	static int mc_sin[360];
+    34	static int mc_cos[360];
+    35	static int mc_ready = 0;
+    36	
+    37	// Typy blokow:
+    38	// 0=Powietrze, 1=Trawa, 2=Ziemia, 3=Kamien, 4=Drewno, 5=Liscie,
+    39	// 6=Cegla, 7=Deski, 8=Woda, 9=Diament, 10=Lawa
+    40	
+    41	static void mc_init_engine(void)
+    42	{
+    43	    if (mc_ready) return;
+    44	    mc_ready = 1;
+    45	
+    46	    for (int d = 0; d < 360; d++) {
+    47	        int a = d % 360, sign = 1;
+    48	        if (a >= 180) { a -= 180; sign = -1; }
+    49	        int num = 4 * a * (180 - a), den = 40500 - a * (180 - a);
+    50	        mc_sin[d] = sign * ((num * 1024) / (den ? den : 1));
+    51	    }
+    52	    for (int d = 0; d < 360; d++) mc_cos[d] = mc_sin[(d + 90) % 360];
+    53	
+    54	    for (int y = 0; y < 16; y++) {
+    55	        for (int x = 0; x < 16; x++) {
+    56	            int n = (x * 7 + y * 13) & 7;
+    57	            // 1: Trawa (gora zielona, bok ziemia z trawa u gory)
+    58	            mc_tex[1][x][y]      = (n < 3) ? 0x0033AA22 : ((n < 6) ? 0x00268818 : 0x0044CC33);
+    59	            mc_tex_side[1][x][y] = (y < 4 + (x & 1)) ? 0x002E991E : ((n < 4) ? 0x006B4423 : 0x0058361A);
+    60	
+    61	            // 2: Ziemia
+    62	            mc_tex[2][x][y] = mc_tex_side[2][x][y] = (n < 3) ? 0x006B4423 : ((n < 6) ? 0x0058361A : 0x007A502C);
+    63	
+    64	            // 3: Kamien
+    65	            mc_tex[3][x][y] = mc_tex_side[3][x][y] = (n < 3) ? 0x00787C84 : ((n < 6) ? 0x0062666E : 0x008C9098);
+    66	
+    67	            // 4: Drewno (pien)
+    68	            mc_tex[4][x][y]      = ((x - 8)*(x - 8) + (y - 8)*(y - 8) < 25) ? 0x00B88A44 : 0x004E3218;
+    69	            mc_tex_side[4][x][y] = (x % 4 == 0) ? 0x003E2610 : 0x005C3A1C;
+    70	
+    71	            // 5: Liscie
+    72	            mc_tex[5][x][y] = mc_tex_side[5][x][y] = ((x + y) & 1) ? 0x001E7A1E : 0x00145814;
+    73	
+    74	            // 6: Cegla
+    75	            int mort = (y % 4 == 0) || (((y / 4) & 1) ? (x % 8 == 4) : (x % 8 == 0));
+    76	            mc_tex[6][x][y] = mc_tex_side[6][x][y] = mort ? 0x00CCCCCC : ((n < 4) ? 0x00AA3322 : 0x008E2618);
+    77	
+    78	            // 7: Deski
+    79	            mc_tex[7][x][y] = mc_tex_side[7][x][y] = (y % 4 == 0) ? 0x006E4820 : ((n < 4) ? 0x00A87438 : 0x0094642E);
+    80	
+    81	            // 8: Woda
+    82	            mc_tex[8][x][y] = mc_tex_side[8][x][y] = ((x + y) % 5 == 0) ? 0x0044AAFF : 0x001866CC;
+    83	
+    84	            // 9: Ruda Diamentu
+    85	            int dia = ((x >= 4 && x <= 6 && y >= 4 && y <= 6) || (x >= 10 && x <= 12 && y >= 9 && y <= 11));
+    86	            mc_tex[9][x][y] = mc_tex_side[9][x][y] = dia ? 0x0000FFFF : mc_tex[3][x][y];
+    87	
+    88	            // 10: Lawa
+    89	            mc_tex[10][x][y] = mc_tex_side[10][x][y] = ((x + y) % 3 == 0) ? 0x00FFFF00 : 0x00EE3300;
+    90	
+    91	            for (int b = 1; b <= 10; b++)
+    92	                mc_tex_dark[b][x][y] = (mc_tex_side[b][x][y] >> 1) & 0x007F7F7F;
+    93	        }
+    94	    }
+    95	}
+    96	
+    97	static unsigned int mc_rng = 202612;
+    98	static int mc_rand(int min, int max)
+    99	{
+   100	    mc_rng = mc_rng * 1664525U + 1013904223U;
+   101	    return min + (int)((mc_rng >> 8) % (unsigned int)(max - min + 1));
+   102	}
+   103	
+   104	static void mc_num_str(int val, char* out)
+   105	{
+   106	    int l = 0, neg = 0;
+   107	    if (val < 0) { neg = 1; val = -val; }
+   108	    if (val == 0) out[l++] = '0';
+   109	    else while (val > 0 && l < 10) { out[l++] = (char)('0' + (val % 10)); val /= 10; }
+   110	    if (neg) out[l++] = '-';
+   111	    for (int i = 0; i < l / 2; i++) { char t = out[i]; out[i] = out[l - 1 - i]; out[l - 1 - i] = t; }
+   112	    out[l] = 0;
+   113	}
+   114	
+   115	static void mc_generate_world(int seed)
+   116	{
+   117	    mc_rng = (unsigned int)(seed * 7919 + 133);
+   118	    for (int x = 0; x < MC_WX; x++)
+   119	        for (int y = 0; y < MC_WY; y++)
+   120	            for (int z = 0; z < MC_WZ; z++)
+   121	                mc_world[x][y][z] = 0;
+   122	
+   123	    for (int x = 0; x < MC_WX; x++) {
+   124	        for (int z = 0; z < MC_WZ; z++) {
+   125	            int h = 5 + ((mc_sin[(x * 18 + seed * 11) % 360] + mc_cos[(z * 18 + seed * 7) % 360]) >> 9);
+   126	            if (h < 3) h = 3;
+   127	            if (h > 10) h = 10;
+   128	
+   129	            for (int y = 0; y <= h; y++) {
+   130	                if (y == 0) mc_world[x][y][z] = 3;
+   131	                else if (y < h - 2) {
+   132	                    int r = mc_rand(0, 100);
+   133	                    mc_world[x][y][z] = (r < 5) ? 9 : ((r < 8) ? 10 : 3);
+   134	                }
+   135	                else if (y < h) mc_world[x][y][z] = 2;
+   136	                else mc_world[x][y][z] = (h <= 4) ? 8 : 1;
+   137	            }
+   138	            if (h < 4) {
+   139	                for (int wy = h + 1; wy <= 4; wy++) mc_world[x][wy][z] = 8;
+   140	            }
+   141	        }
+   142	    }
+   143	
+   144	    // Sadzenie drzew na trawie
+   145	    for (int t = 0; t < 16; t++) {
+   146	        int tx = mc_rand(3, MC_WX - 4);
+   147	        int tz = mc_rand(3, MC_WZ - 4);
+   148	        int gy = -1;
+   149	        for (int y = MC_WY - 6; y >= 3; y--) {
+   150	            if (mc_world[tx][y][tz] == 1) { gy = y; break; }
+   151	        }
+   152	        if (gy != -1) {
+   153	            for (int h = 1; h <= 3; h++) mc_world[tx][gy + h][tz] = 4;
+   154	            for (int lx = -1; lx <= 1; lx++)
+   155	                for (int lz = -1; lz <= 1; lz++)
+   156	                    for (int ly = 3; ly <= 4; ly++)
+   157	                        if (mc_world[tx + lx][gy + ly][tz + lz] == 0)
+   158	                            mc_world[tx + lx][gy + ly][tz + lz] = 5;
+   159	        }
+   160	    }
+   161	}
+   162	
+   163	static int mc_save_world(const char* fname)
+   164	{
+   165	    if (!global_vol.mounted || global_vol.fs_type != FS_FAT32_RW) auto_mount_or_create_fat32(&global_vol);
+   166	    static unsigned char buf[8200];
+   167	    buf[0] = 'M'; buf[1] = 'C'; buf[2] = 'W'; buf[3] = '1';
+   168	    int p = 4;
+   169	    for (int x = 0; x < MC_WX; x++)
+   170	        for (int y = 0; y < MC_WY; y++)
+   171	            for (int z = 0; z < MC_WZ; z++)
+   172	                buf[p++] = mc_world[x][y][z];
+   173	    return fat32_write_file(&global_vol, fname, buf, (unsigned int)p);
+   174	}
+   175	
+   176	static int mc_load_world(const char* fname)
+   177	{
+   178	    if (!global_vol.mounted || global_vol.fs_type != FS_FAT32_RW) auto_mount_or_create_fat32(&global_vol);
+   179	    static unsigned char buf[8200];
+   180	    unsigned int rsz = 0;
+   181	    if (!fat32_read_file(&global_vol, fname, buf, sizeof(buf), &rsz)) return 0;
+   182	    if (rsz < 4 + MC_WX * MC_WY * MC_WZ || buf[0] != 'M' || buf[1] != 'C') return 0;
+   183	    int p = 4;
+   184	    for (int x = 0; x < MC_WX; x++)
+   185	        for (int y = 0; y < MC_WY; y++)
+   186	            for (int z = 0; z < MC_WZ; z++)
+   187	                mc_world[x][y][z] = buf[p++];
+   188	    return 1;
+   189	}
+   190	
+   191	static int mc_hit_valid = 0;
+   192	static int mc_hit_bx = 0, mc_hit_by = 0, mc_hit_bz = 0;
+   193	static int mc_place_bx = 0, mc_place_by = 0, mc_place_bz = 0;
+   194	
+   195	// Renderuje pelny obraz 3D 1024x672 do podwójnego bufora mc_backbuf (zero migotania, 60 FPS na Pentium!)
+   196	static void mc_render_3d(int px, int py, int pz, int yaw, int pitch)
+   197	{
+   198	    int cy = mc_cos[yaw], sy = mc_sin[yaw];
+   199	    int cp = mc_cos[(pitch + 360) % 360], sp = mc_sin[(pitch + 360) % 360];
+   200	
+   201	    // Baza kamery 3D (wspolrzedne 16.8 -> 256 = 1 blok)
+   202	    int fwd_x = (cy * cp) >> 10;
+   203	    int fwd_y = sp;
+   204	    int fwd_z = (sy * cp) >> 10;
+   205	
+   206	    int right_x = -sy;
+   207	    int right_y = 0;
+   208	    int right_z = cy;
+   209	
+   210	    int up_x = (-cy * sp) >> 10;
+   211	    int up_y = cp;
+   212	    int up_z = (-sy * sp) >> 10;
+   213	
+   214	    mc_hit_valid = 0;
+   215	
+   216	    for (int ry = 0; ry < MC_RAYS_Y; ry++) {
+   217	        int v_cam = ((MC_RAYS_Y / 2 - ry) * 1024) / MC_RAYS_Y;
+   218	        unsigned int sky_col = (v_cam > 0) ? (0x004488EE + ((v_cam >> 4) << 8)) : 0x00284820;
+   219	
+   220	        for (int rx = 0; rx < MC_RAYS_X; rx++) {
+   221	            int u_cam = ((rx - MC_RAYS_X / 2) * 1360) / MC_RAYS_X;
+   222	
+   223	            int rdx = fwd_x + ((right_x * u_cam + up_x * v_cam) >> 10);
+   224	            int rdy = fwd_y + ((right_y * u_cam + up_y * v_cam) >> 10);
+   225	            int rdz = fwd_z + ((right_z * u_cam + up_z * v_cam) >> 10);
+   226	            if (rdx == 0) rdx = 1;
+   227	            if (rdy == 0) rdy = 1;
+   228	            if (rdz == 0) rdz = 1;
+   229	
+   230	            int mx = px >> 8, my = py >> 8, mz = pz >> 8;
+   231	            int adx = rdx < 0 ? -rdx : rdx;
+   232	            int ady = rdy < 0 ? -rdy : rdy;
+   233	            int adz = rdz < 0 ? -rdz : rdz;
+   234	
+   235	            int ddx = 65536 / (adx > 0 ? adx : 1);
+   236	            int ddy = 65536 / (ady > 0 ? ady : 1);
+   237	            int ddz = 65536 / (adz > 0 ? adz : 1);
+   238	
+   239	            int sx = (rdx < 0) ? -1 : 1;
+   240	            int sy_s = (rdy < 0) ? -1 : 1;
+   241	            int sz = (rdz < 0) ? -1 : 1;
+   242	
+   243	            int sdx = (rdx < 0) ? (((px - (mx << 8)) * ddx) >> 8) : (((((mx + 1) << 8) - px) * ddx) >> 8);
+   244	            int sdy = (rdy < 0) ? (((py - (my << 8)) * ddy) >> 8) : (((((my + 1) << 8) - py) * ddy) >> 8);
+   245	            int sdz = (rdz < 0) ? (((pz - (mz << 8)) * ddz) >> 8) : (((((mz + 1) << 8) - pz) * ddz) >> 8);
+   246	
+   247	            int hit = 0, side = 0;
+   248	            for (int st = 0; st < 28; st++) {
+   249	                if (sdx < sdy && sdx < sdz) { sdx += ddx; mx += sx; side = 0; }
+   250	                else if (sdy < sdz)         { sdy += ddy; my += sy_s; side = 1; }
+   251	                else                        { sdz += ddz; mz += sz; side = 2; }
+   252	
+   253	                if (mx < 0 || mx >= MC_WX || my < 0 || my >= MC_WY || mz < 0 || mz >= MC_WZ) break;
+   254	                unsigned char b = mc_world[mx][my][mz];
+   255	                if (b > 0) { hit = b; break; }
+   256	            }
+   257	
+   258	            unsigned int col = sky_col;
+   259	            if (hit > 0 && hit <= 10) {
+   260	                int dist = (side == 0) ? (sdx - ddx) : ((side == 1) ? (sdy - ddy) : (sdz - ddz));
+   261	                if (dist < 16) dist = 16;
+   262	
+   263	                // Srodkowy promien celownika zapisuje celowany blok i sciane do budowania!
+   264	                if (rx == MC_RAYS_X / 2 && ry == MC_RAYS_Y / 2 && dist < 1400) {
+   265	                    mc_hit_valid = 1;
+   266	                    mc_hit_bx = mx; mc_hit_by = my; mc_hit_bz = mz;
+   267	                    mc_place_bx = mx - (side == 0 ? sx : 0);
+   268	                    mc_place_by = my - (side == 1 ? sy_s : 0);
+   269	                    mc_place_bz = mz - (side == 2 ? sz : 0);
+   270	                }
+   271	
+   272	                int hx = (px + ((rdx * dist) >> 8)) & 255;
+   273	                int hy = (py + ((rdy * dist) >> 8)) & 255;
+   274	                int hz = (pz + ((rdz * dist) >> 8)) & 255;
+   275	                int tx = (side == 0) ? (hz >> 4) : (hx >> 4);
+   276	                int ty = (side == 1) ? (hz >> 4) : (15 - (hy >> 4));
+   277	
+   278	                if (side == 1) col = mc_tex[hit][tx & 15][ty & 15];
+   279	                else if (side == 0) col = mc_tex_side[hit][tx & 15][ty & 15];
+   280	                else col = mc_tex_dark[hit][tx & 15][ty & 15];
+   281	
+   282	                // Podswietlenie krawedzi aktualnie celowanego bloku
+   283	                if (mc_hit_valid && mx == mc_hit_bx && my == mc_hit_by && mz == mc_hit_bz) {
+   284	                    if (tx == 0 || tx == 15 || ty == 0 || ty == 15) col = 0x00FFFF00;
+   285	                }
+   286	            }
+   287	
+   288	            // Zapis bloku 4x4 piksele do mc_backbuf
+   289	            uint64_t c64 = ((uint64_t)col << 32) | col;
+   290	            unsigned int base_idx = (unsigned int)(ry * MC_SCALE) * MC_VIEW_W + (unsigned int)(rx * MC_SCALE);
+   291	            for (int dy = 0; dy < MC_SCALE; dy++) {
+   292	                uint64_t* dst64 = (uint64_t*)(mc_backbuf + base_idx + (unsigned int)dy * MC_VIEW_W);
+   293	                dst64[0] = c64;
+   294	                dst64[1] = c64;
+   295	            }
+   296	        }
+   297	    }
+   298	}
+   299	
+   300	static int mc_can_stand(int nx, int ny, int nz)
+   301	{
+   302	    int rad = 68;
+   303	    int x0 = (nx - rad) >> 8, x1 = (nx + rad) >> 8;
+   304	    int z0 = (nz - rad) >> 8, z1 = (nz + rad) >> 8;
+   305	    int y0 = (ny - 380) >> 8, y1 = (ny + 40) >> 8;
+   306	
+   307	    for (int x = x0; x <= x1; x++)
+   308	        for (int y = y0; y <= y1; y++)
+   309	            for (int z = z0; z <= z1; z++) {
+   310	                if (x < 0 || x >= MC_WX || z < 0 || z >= MC_WZ) return 0;
+   311	                if (y < 0) return 0;
+   312	                if (y < MC_WY && mc_world[x][y][z] != 0 && mc_world[x][y][z] != 8) return 0;
+   313	            }
+   314	    return 1;
+   315	}
+   316	
+   317	void lotos_minecraft_game(void)
+   318	{
+   319	    if (!framebuffer) return;
+   320	    mc_init_engine();
+   321	
+   322	    int seed = 1;
+   323	    while (1) {
+   324	        tex2d_cls(0x00122814);
+   325	        char sb[12]; mc_num_str(seed, sb);
+   326	        const char* labels[4] = {
+   327	            "1. NOWY SWIAT SURVIVAL / CREATIVE",
+   328	            "2. WCZYTAJ SWIAT Z DYSKU (.MCW)",
+   329	            "3. ZIARNO GENERATORA (SEED):",
+   330	            "4. WYJSCIE DO KONSOLI"
+   331	        };
+   332	        const char* vals[4] = {"[ENTER]", "[ENTER]", sb, "[ESC]"};
+   333	        int sel = 0;
+   334	        int act = tex_window_dialog("LOTOS MINECRAFT 3D (60 FPS ZERO MIGOTANIA - PENTIUM)", labels, vals, 4, &sel);
+   335	        if (act == -1 || (sel == 3 && act == 1)) { sh_render_screen(1); return; }
+   336	        if (sel == 2 && (act == 1 || act == 2 || act == -2)) {
+   337	            seed += (act == -2 ? -1 : 1);
+   338	            if (seed < 1) seed = 999;
+   339	        } else if (sel == 0 && act == 1) {
+   340	            mc_generate_world(seed);
+   341	            break;
+   342	        } else if (sel == 1 && act == 1) {
+   343	            static char fn[16] = "SWIAT1.MCW";
+   344	            if (fs_file_dialog(0, "WCZYTAJ SWIAT MINECRAFT (.MCW)", fn) && mc_load_world(fn)) break;
+   345	        }
+   346	    }
+   347	
+   348	    int px = 16 * 256 + 128, pz = 16 * 256 + 128, py = 12 * 256;
+   349	    int vy = 0, on_ground = 0, yaw = 0, pitch = -10;
+   350	    int hotbar[9] = {1, 2, 3, 4, 5, 6, 7, 9, 10};
+   351	    int slot = 0;
+   352	    const char* bnames[11] = {"POWIETRZE","TRAWA","ZIEMIA","KAMIEN","DREWNO","LISCIE","CEGLA","DESKI","WODA","DIAMENT","LAWA"};
+   353	    const unsigned int bcols[11] = {0,0x0033AA22,0x006B4423,0x00787C84,0x005C3A1C,0x001E7A1E,0x00AA3322,0x00A87438,0x001866CC,0x0000FFFF,0x00EE3300};
+   354	
+   355	    for (int i = 0; i < 128; i++) sh_key_down[i] = 0;
+   356	    pt_mouse_enable();
+   357	
+   358	    int prev_lmb = 0, prev_rmb = 0, prev_mx = 512, prev_my = 384;
+   359	    int dirty = 1, hud_dirty = 1;
+   360	    const char* status = "[WASD] Ruch [SPACJA] Skok [Mysz/QE/RF] Kamera [LPM/Z] Kop [PPM/X] Buduj [1-9] Blok [F2] Zapis";
+   361	
+   362	    while (1) {
+   363	        int dig_req = 0, build_req = 0;
+   364	
+   365	        if (pt_mouse_poll()) {
+   366	            int dx = pt_mx - prev_mx;
+   367	            int dy = pt_my - prev_my;
+   368	            if (dx != 0 || dy != 0) {
+   369	                yaw = (yaw + dx + 3600) % 360;
+   370	                pitch -= dy;
+   371	                if (pitch > 65) pitch = 65;
+   372	                if (pitch < -65) pitch = -65;
+   373	                dirty = 1;
+   374	            }
+   375	            if (pt_mx < 150 || pt_mx > 870 || pt_my < 150 || pt_my > 600) {
+   376	                pt_mx = 512; pt_my = 384;
+   377	            }
+   378	            prev_mx = pt_mx; prev_my = pt_my;
+   379	
+   380	            if ((pt_mbtn & 1) && !prev_lmb) dig_req = 1;
+   381	            if ((pt_mbtn & 2) && !prev_rmb) build_req = 1;
+   382	            prev_lmb = (pt_mbtn & 1);
+   383	            prev_rmb = (pt_mbtn & 2);
+   384	        }
+   385	
+   386	        char k = 0;
+   387	        while ((k = sh_get_char()) != 0) {
+   388	            if (k == 27) { pt_mouse_disable(); sh_render_screen(1); return; }
+   389	            if (k >= '1' && k <= '9') { slot = k - '1'; hud_dirty = 1; }
+   390	            if (k == 'z' || k == 'Z') dig_req = 1;
+   391	            if (k == 'x' || k == 'X') build_req = 1;
+   392	            if (k == 'n' || k == 'N') { seed++; mc_generate_world(seed); px = 16*256+128; pz = 16*256+128; py = 12*256; dirty = 1; }
+   393	            if (k == 0x16) {
+   394	                pt_mouse_disable();
+   395	                static char fn[16] = "SWIAT1.MCW";
+   396	                if (fs_file_dialog(1, "ZAPISZ SWIAT MINECRAFT (.MCW)", fn))
+   397	                    status = mc_save_world(fn) ? "SUKCES! Zapisano swiat na dysku FAT32!" : "BLAD zapisu!";
+   398	                pt_mouse_enable();
+   399	                dirty = 1; hud_dirty = 1;
+   400	            } else if (k == 0x17) {
+   401	                pt_mouse_disable();
+   402	                static char fn[16] = "SWIAT1.MCW";
+   403	                if (fs_file_dialog(0, "WCZYTAJ SWIAT MINECRAFT (.MCW)", fn) && mc_load_world(fn))
+   404	                    status = "SUKCES! Wczytano swiat z dysku!";
+   405	                pt_mouse_enable();
+   406	                dirty = 1; hud_dirty = 1;
+   407	            }
+   408	        }
+   409	
+   410	        // Obrot klawiatura (Q/E oraz R/F)
+   411	        if (sh_key_down[0x10] || sh_key_down[0x4B]) { yaw = (yaw + 355) % 360; dirty = 1; }
+   412	        if (sh_key_down[0x12] || sh_key_down[0x4D]) { yaw = (yaw + 5) % 360; dirty = 1; }
+   413	        if (sh_key_down[0x13]) { pitch += 3; if (pitch > 65) pitch = 65; dirty = 1; }
+   414	        if (sh_key_down[0x21]) { pitch -= 3; if (pitch < -65) pitch = -65; dirty = 1; }
+   415	
+   416	        // Ruch WASD + Sprint
+   417	        int spd = sh_shift_down ? 56 : 36;
+   418	        int vx = 0, vz = 0;
+   419	        if (sh_key_down[0x11] || sh_key_down[0x48]) { vx += (mc_cos[yaw] * spd) >> 10; vz += (mc_sin[yaw] * spd) >> 10; }
+   420	        if (sh_key_down[0x1F] || sh_key_down[0x50]) { vx -= (mc_cos[yaw] * spd) >> 10; vz -= (mc_sin[yaw] * spd) >> 10; }
+   421	        if (sh_key_down[0x1E]) { int la = (yaw + 270) % 360; vx += (mc_cos[la] * spd) >> 10; vz += (mc_sin[la] * spd) >> 10; }
+   422	        if (sh_key_down[0x20]) { int ra = (yaw + 90) % 360;  vx += (mc_cos[ra] * spd) >> 10; vz += (mc_sin[ra] * spd) >> 10; }
+   423	
+   424	        if (vx != 0 && mc_can_stand(px + vx, py, pz)) { px += vx; dirty = 1; }
+   425	        if (vz != 0 && mc_can_stand(px, py, pz + vz)) { pz += vz; dirty = 1; }
+   426	
+   427	        // Skok (SPACJA = skankod 0x39) + Grawitacja
+   428	        if (sh_key_down[0x39] && on_ground) { vy = 76; on_ground = 0; }
+   429	        vy -= 6;
+   430	        if (vy < -90) vy = -90;
+   431	        if (mc_can_stand(px, py + vy, pz)) {
+   432	            py += vy;
+   433	            on_ground = 0;
+   434	            if (vy != 0) dirty = 1;
+   435	        } else {
+   436	            if (vy < 0) on_ground = 1;
+   437	            vy = 0;
+   438	        }
+   439	        if (py < 300) { py = 12 * 256; vy = 0; dirty = 1; }
+   440	
+   441	        // Kopanie i budowanie blokow
+   442	        if (dig_req && mc_hit_valid && mc_hit_by > 0) {
+   443	            mc_world[mc_hit_bx][mc_hit_by][mc_hit_bz] = 0;
+   444	            dirty = 1;
+   445	        }
+   446	        if (build_req && mc_hit_valid) {
+   447	            if (mc_place_bx >= 0 && mc_place_bx < MC_WX && mc_place_by >= 0 && mc_place_by < MC_WY && mc_place_bz >= 0 && mc_place_bz < MC_WZ) {
+   448	                if (mc_world[mc_place_bx][mc_place_by][mc_place_bz] == 0) {
+   449	                    mc_world[mc_place_bx][mc_place_by][mc_place_bz] = (unsigned char)hotbar[slot];
+   450	                    if (!mc_can_stand(px, py, pz))
+   451	                        mc_world[mc_place_bx][mc_place_by][mc_place_bz] = 0;
+   452	                    else
+   453	                        dirty = 1;
+   454	                }
+   455	            }
+   456	        }
+   457	
+   458	        // Renderowanie klatki 3D do mc_backbuf i kopiowanie na ekran bez migotania!
+   459	        if (dirty) {
+   460	            mc_render_3d(px, py, pz, yaw, pitch);
+   461	            for (int y = 0; y < MC_VIEW_H; y++) {
+   462	                unsigned int* dst = (unsigned int*)((unsigned char*)framebuffer + (unsigned int)y * framebuffer_pitch);
+   463	                const unsigned int* src = mc_backbuf + (unsigned int)y * MC_VIEW_W;
+   464	                int cnt = MC_VIEW_W;
+   465	                __asm__ volatile ("rep movsl" : "+D"(dst), "+S"(src), "+c"(cnt) : : "memory");
+   466	            }
+   467	            // Celownik na srodku ekranu
+   468	            tex2d_rect(504, 335, 16, 2, 0x00FFFFFF);
+   469	            tex2d_rect(511, 328, 2, 16, 0x00FFFFFF);
+   470	            dirty = 0;
+   471	            hud_dirty = 1;
+   472	        }
+   473	
+   474	        // Dolny pasek HUD (9 blokow + wspolrzedne X/Y/Z)
+   475	        if (hud_dirty) {
+   476	            hud_dirty = 0;
+   477	            tex2d_rect(0, 672, 1024, 96, 0x00141822);
+   478	            tex2d_rect(0, 672, 1024, 3, 0x0033AA22);
+   479	
+   480	            for (int i = 0; i < 9; i++) {
+   481	                int sx = 180 + i * 74;
+   482	                int b_id = hotbar[i];
+   483	                tex2d_rect(sx, 682, 66, 48, (i == slot) ? 0x00FFFF00 : 0x002A3040);
+   484	                tex2d_rect(sx + 4, 686, 58, 40, bcols[b_id]);
+   485	                char nb[4] = {(char)('1' + i), 0};
+   486	                draw_string(sx + 6, 688, nb, 0x00FFFFFF);
+   487	            }
+   488	
+   489	            char bx_s[8], by_s[8], bz_s[8];
+   490	            mc_num_str(px >> 8, bx_s); mc_num_str(py >> 8, by_s); mc_num_str(pz >> 8, bz_s);
+   491	            draw_string(20, 686, "XYZ:", 0x0000FFFF);
+   492	            draw_string(58, 686, bx_s, 0x0000FF00);
+   493	            draw_string(90, 686, by_s, 0x0000FF00);
+   494	            draw_string(122, 686, bz_s, 0x0000FF00);
+   495	
+   496	            draw_string(20, 710, "BLOK:", 0x00FFFF00);
+   497	            draw_string(66, 710, bnames[hotbar[slot]], 0x00FFFFFF);
+   498	
+   499	            draw_string(20, 742, status, 0x00CCCCCC);
+   500	        }
+   501	
+   502	        kernel_delay_ms(14);
+   503	    }
+   504	}
+   505	#endif
+=== WOLF3D.H NET ===
+     1	for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) w3d_map[x][y] = 0;
+     2	}
+     3	int door_xs[4] = {6, 12, 18, 24};
+     4	for (int d = 0; d < 4; d++) { w3d_map[door_xs[d]][15] = 3; w3d_map[door_xs[d]][16] = 3; }
+     5	w3d_map[15][13] = 4; w3d_map[15][18] = 4; w3d_map[26][12] = 4; w3d_map[26][19] = 4;
+     6	w3d_map[29][15] = 5; w3d_map[29][16] = 5;
+     7	for (int i = 0; i < W3D_MAX_ENT; i++) w3d_ents[i].active = 0;
+     8	for (int i = 0; i < W3D_MAX_PROJ; i++) w3d_projs[i].active = 0;
+     9	int idx = 0, boss_hp = 850 + level * 250;
+    10	w3d_ents[idx++] = (W3DEntity){1, 1, 6, 27 * 256 + 128, 15 * 256 + 128, boss_hp, boss_hp, 110, 0, 0, 12, 0};
+    11	int per_room = 2 + level; if (per_room > 7) per_room = 7;
+    12	for (int r = 1; r < 5; r++) {
+    13	int x0 = rooms[r][0] + 1, x1 = rooms[r][1] - 1;
+    14	for (int e = 0; e < per_room && idx < W3D_MAX_ENT - 10; e++) {
+    15	int gx = w3d_rand(x0, x1), gy = w3d_rand(13, 18);
+    16	if (w3d_map[gx][gy] != 0) continue;
+    17	int tp = w3d_rand(0, level >= 2 ? 2 : 1);
+    18	int hp = (tp == 0) ? (40 + level * 10) : (tp == 1 ? (70 + level * 15) : (115 + level * 20));
+    19	w3d_ents[idx++] = (W3DEntity){1, 1, tp, gx * 256 + 128, gy * 256 + 128, hp, hp, 92, 0, 0, w3d_rand(10, 35), 0};
+    20	}
+    21	}
+    22	for (int r = 1; r < 5 && idx < W3D_MAX_ENT; r++) {
+    23	int gx = rooms[r][0];
+    24	w3d_ents[idx++] = (W3DEntity){1, 1, 3, gx * 256 + 128, 13 * 256 + 128, 1, 1, 80, 0, 0, 0, 0};
+    25	w3d_ents[idx++] = (W3DEntity){1, 1, 4, gx * 256 + 128, 18 * 256 + 128, 1, 1, 80, 0, 0, 0, 0};
+    26	if (r == 1 && idx < W3D_MAX_ENT) w3d_ents[idx++] = (W3DEntity){1, 1, 8, (gx + 1) * 256 + 128, 15 * 256 + 128, 1, 1, 80, 0, 0, 0, 0};
+    27	if (r == 2 && idx < W3D_MAX_ENT) w3d_ents[idx++] = (W3DEntity){1, 1, 19, (gx + 1) * 256 + 128, 17 * 256 + 128, 1, 1, 80, 0, 0, 0, 0};
+    28	if (r == 3 && idx < W3D_MAX_ENT) w3d_ents[idx++] = (W3DEntity){1, 1, 21, (gx + 1) * 256 + 128, 16 * 256 + 128, 1, 1, 80, 0, 0, 0, 0};
+    29	if (r == 4 && idx < W3D_MAX_ENT) w3d_ents[idx++] = (W3DEntity){1, 1, 20, (gx + 1) * 256 + 128, 14 * 256 + 128, 1, 1, 80, 0, 0, 0, 0};
+    30	if (idx < W3D_MAX_ENT) w3d_ents[idx++] = (W3DEntity){1, 1, 11 + w3d_rand(0, 2), (gx + 1) * 256 + 128, 14 * 256 + 128, 1, 1, 80, 0, 0, 0, 0};
+    31	}
+    32	}
+    33	
+    34	static int w3d_can_move_to(int nx, int ny, int radius, int self_idx)
+    35	{
+    36	    int gx0 = (nx - radius) >> 8, gx1 = (nx + radius) >> 8;
+    37	    int gy0 = (ny - radius) >> 8, gy1 = (ny + radius) >> 8;
+    38	    for (int gx = gx0; gx <= gx1; gx++)
+    39	        for (int gy = gy0; gy <= gy1; gy++) {
+    40	            if (gx < 0 || gx >= w3d_cur_w || gy < 0 || gy >= w3d_cur_h) return 0;
+    41	            unsigned char mc = w3d_map[gx][gy];
+    42	            if (mc != 0 && !(mc >= 12 && mc <= 20) && !(mc == 3 && w3d_door_open[gx][gy] >= 180)) return 0;
+    43	        }
+    44	    for (int i = 0; i < W3D_MAX_ENT; i++) {
+    45	        if (i == self_idx || !w3d_ents[i].active || !w3d_ents[i].alive) continue;
+    46	        if (w3d_ents[i].type >= 3 && w3d_ents[i].type != 6) continue;
+    47	                                w3d_inv_type[sel] = tt; w3d_inv_cnt[sel] = tc;
+    48	                            }
+    49	                            held = -1;
+    50	                        }
+    51	                    }
+    52	                }
+    53	            }
+    54	            prev_mb = (pt_mbtn & 1);
+    55	        }
+    56	
+    57	        char k = sh_get_char();
+    58	        if (k == 0) { kernel_delay_ms(16); continue; }
+    59	        if (k == 27 || k == 'x' || k == 'X') {
+    60	            if (sel < 9) *cur_slot = sel;
+    61	            while (sh_get_char() != 0);
+    62	            return;
+    63	        }
+    64	        int col = (sel < 9) ? sel : ((sel - 9) % 9);
+    65	        int row = (sel < 9) ? 3 : ((sel - 9) / 9);
+    66	        if (k == 'a' || k == 'A' || k == 0x13) col = (col + 8) % 9;
+    67	        if (k == 'd' || k == 'D' || k == 0x14) col = (col + 1) % 9;
+    68	        if (k == 'w' || k == 'W' || k == 0x11) row = (row + 3) % 4;
+    69	        if (k == 's' || k == 'S' || k == 0x12) row = (row + 1) % 4;
+    70	        sel = (row == 3) ? col : (9 + row * 9 + col);
+    71	
+    72	        if (k == ' ' || k == 10 || k == 13) {
+    73	            if (held == -1) {
+    74	                if (w3d_inv_type[sel] > 0 && w3d_inv_cnt[sel] > 0) held = sel;
+    75	            } else {
+    76	                if (held != sel) {
+    77	                    int tt = w3d_inv_type[held], tc = w3d_inv_cnt[held];
+    78	                    w3d_inv_type[held] = w3d_inv_type[sel]; w3d_inv_cnt[held] = w3d_inv_cnt[sel];
+    79	                    w3d_inv_type[sel] = tt; w3d_inv_cnt[sel] = tc;
+    80	                }
+    81	                held = -1;
+    82	            }
+    83	        } else if ((k == 'z' || k == 'Z') && w3d_inv_type[sel] > 0 && w3d_inv_cnt[sel] > 0) {
+    84	            int tid = w3d_inv_type[sel];
+    85	            if (tid != 1) {
+    86	                *out_drop_ent = (tid >= 2 && tid <= 3) ? 8 : ((tid == 4) ? 9 : ((tid >= 5 && tid <= 6) ? 21 : tid));
+    87	                if (--w3d_inv_cnt[sel] <= 0) { w3d_inv_type[sel] = 0; w3d_inv_cnt[sel] = 0; }
+    88	                if (held == sel) held = -1;
+    89	            }
+    90	        }
+    91	    }
+    92	}
+    93	
+    94	
+    95	typedef struct {
+    96	    char magic[4];
+    97	    char host_name[16];
+    98	    uint8_t map_dim;
+    99	    uint8_t pub_ip[4];
+   100	    uint8_t lan_ip[4];
+   101	} __attribute__((packed)) W3DLobbyBeacon;
+   102	
+   103	typedef struct {
+   104	    int active;
+   105	    char name[16];
+   106	    uint8_t ip[4];
+   107	    uint8_t dim;
+   108	    int is_saved;
+   109	} W3DServerEntry;
+   110	
+   111	static W3DServerEntry w3d_srv_list[12];
+   112	
+   113	static void w3d_load_saved_servers(void)
+   114	{
+   115	    for (int i = 0; i < 12; i++) w3d_srv_list[i].active = 0;
+   116	    if (!global_vol.mounted || global_vol.fs_type != FS_FAT32_RW) auto_mount_or_create_fat32(&global_vol);
+   117	    static uint8_t sbuf[512];
+   118	    unsigned int rsz = 0;
+   119	    if (fat32_read_file(&global_vol, "SERVERS.DAT", sbuf, 512, &rsz) && rsz >= 4) {
+   120	        int cnt = sbuf[0]; if (cnt > 8) cnt = 8;
+   121	        for (int i = 0; i < cnt && (4 + i * 24 + 24) <= (int)rsz; i++) {
+   122	            w3d_srv_list[i].active = 1;
+   123	            w3d_srv_list[i].is_saved = 1;
+   124	            for (int k = 0; k < 16; k++) w3d_srv_list[i].name[k] = (char)sbuf[4 + i * 24 + k];
+   125	            for (int k = 0; k < 4; k++)  w3d_srv_list[i].ip[k]   = sbuf[4 + i * 24 + 16 + k];
+   126	            w3d_srv_list[i].dim = sbuf[4 + i * 24 + 20];
+   127	        }
+   128	    }
+   129	}
+   130	
+   131	static void w3d_save_server_to_disk(const char* name, const uint8_t ip[4], uint8_t dim)
+   132	{
+   133	    if (!global_vol.mounted || global_vol.fs_type != FS_FAT32_RW) auto_mount_or_create_fat32(&global_vol);
+   134	    for (int i = 0; i < 8; i++) {
+   135	        if (w3d_srv_list[i].active && w3d_srv_list[i].is_saved &&
+   136	            w3d_srv_list[i].ip[0] == ip[0] && w3d_srv_list[i].ip[1] == ip[1] &&
+   137	            w3d_srv_list[i].ip[2] == ip[2] && w3d_srv_list[i].ip[3] == ip[3]) return;
+   138	    }
+   139	    for (int i = 0; i < 8; i++) {
+   140	        if (!w3d_srv_list[i].active || !w3d_srv_list[i].is_saved) {
+   141	            w3d_srv_list[i].active = 1; w3d_srv_list[i].is_saved = 1; w3d_srv_list[i].dim = dim;
+   142	            for (int k = 0; k < 15; k++) w3d_srv_list[i].name[k] = name[k];
+   143	            w3d_srv_list[i].name[15] = 0;
+   144	            for (int k = 0; k < 4; k++) w3d_srv_list[i].ip[k] = ip[k];
+   145	            break;
+   146	        }
+   147	    }
+   148	    static uint8_t sbuf[256];
+   149	    for (int i = 0; i < 256; i++) sbuf[i] = 0;
+   150	    int cnt = 0;
+   151	    for (int i = 0; i < 8; i++) {
+   152	        if (w3d_srv_list[i].active && w3d_srv_list[i].is_saved) {
+   153	            for (int k = 0; k < 16; k++) sbuf[4 + cnt * 24 + k] = (uint8_t)w3d_srv_list[i].name[k];
+   154	            for (int k = 0; k < 4; k++)  sbuf[4 + cnt * 24 + 16 + k] = w3d_srv_list[i].ip[k];
+   155	            sbuf[4 + cnt * 24 + 20] = w3d_srv_list[i].dim;
+   156	            cnt++;
+   157	        }
+   158	    }
+   159	    sbuf[0] = (uint8_t)cnt;
+   160	    fat32_write_file(&global_vol, "SERVERS.DAT", sbuf, (unsigned int)(4 + cnt * 24));
+   161	}
+   162	
+   163	static int w3d_lobby_browser_ui(char ip_input[20], uint8_t out_ip[4])
+   164	{
+   165	    w3d_load_saved_servers();
+   166	    net_nat_open_port(W3D_DM_PORT);
+   167	    int sel = 0, scan_t = 0;
+   168	    const char* status = "Skanowanie lobby... [ENTER] Dolacz | [I] Dodaj IP routera | [D] Usun | [ESC] Wroc";
+   169	
+   170	    while (1) {
+   171	        if (scan_t == 0) {
+   172	            uint8_t bcast[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+   173	            W3DLobbyBeacon probe = {{'W','3','D','Q'}, "SCANNER", 0, {0}, {0}};
+   174	            net_send_raw_eth(bcast, 0x88BA, &probe, sizeof(probe));
+   175	            uint8_t bcast_ip[4] = {255,255,255,255};
+   176	            udp_send(W3D_DM_PORT, bcast_ip, W3D_DM_PORT, &probe, sizeof(probe));
+   177	            for (int i = 0; i < 12; i++)
+   178	                if (w3d_srv_list[i].active && w3d_srv_list[i].is_saved)
+   179	                    udp_send(W3D_DM_PORT, w3d_srv_list[i].ip, W3D_DM_PORT, &probe, sizeof(probe));
+   180	        }
+   181	        scan_t = (scan_t + 1) % 25;
+   182	
+   183	        for (int p = 0; p < 6; p++) {
+   184	            uint8_t smac[6], sip[4] = {0}; uint16_t et = 0;
+   185	            static uint8_t raw[1520];
+   186	            uint16_t rlen = net_recv_raw_eth(smac, &et, raw, 1500);
+   187	            if (rlen == 0) break;
+   188	            if (et == ETH_TYPE_ARP) { arp_handle_incoming(raw, rlen); continue; }
+   189	            const W3DLobbyBeacon* b = 0;
+   190	            if (et == 0x88BA && rlen >= sizeof(W3DLobbyBeacon)) {
+   191	                b = (const W3DLobbyBeacon*)raw;
+   192	                for (int k = 0; k < 4; k++) sip[k] = b->lan_ip[k];
+   193	            } else if (et == ETH_TYPE_IPV4 && rlen >= 28 + sizeof(W3DLobbyBeacon) && raw[9] == IP_PROTO_UDP) {
+   194	                uint8_t ihl = (uint8_t)((raw[0] & 0x0F) * 4);
+   195	                uint16_t dp = ((uint16_t)raw[ihl + 2] << 8) | raw[ihl + 3];
+   196	                if (dp == W3D_DM_PORT && rlen >= ihl + 8 + sizeof(W3DLobbyBeacon)) {
+   197	                    b = (const W3DLobbyBeacon*)&raw[ihl + 8];
+   198	                    for (int k = 0; k < 4; k++) sip[k] = raw[12 + k];
+   199	                }
+   200	            }
+   201	            if (b && b->magic[0] == 'W' && b->magic[1] == '3' && b->magic[2] == 'D' && b->magic[3] == 'L') {
+   202	                int found = -1;
+   203	                for (int i = 0; i < 12; i++)
+   204	                    if (w3d_srv_list[i].active && w3d_srv_list[i].ip[0] == sip[0] && w3d_srv_list[i].ip[1] == sip[1] &&
+   205	                        w3d_srv_list[i].ip[2] == sip[2] && w3d_srv_list[i].ip[3] == sip[3]) { found = i; break; }
+   206	                if (found == -1) {
+   207	                    for (int i = 0; i < 12; i++) if (!w3d_srv_list[i].active) { found = i; break; }
+   208	                }
+   209	                if (found != -1) {
+   210	                    w3d_srv_list[found].active = 1;
+   211	                    w3d_srv_list[found].dim = b->map_dim;
+   212	                    for (int k = 0; k < 15; k++) w3d_srv_list[found].name[k] = b->host_name[k];
+   213	                    w3d_srv_list[found].name[15] = 0;
+   214	                    for (int k = 0; k < 4; k++) w3d_srv_list[found].ip[k] = sip[k];
+   215	                    status = "ZNALEZIONO AKTYWNE LOBBY! Nacisnij [ENTER] aby dolaczyc!";
+   216	                }
+   217	            }
+   218	        }
+   219	
+   220	        tex2d_cls(0x000A1020);
+   221	        tex2d_rect(0, 0, 1024, 36, 0x00004488);
+   222	        char my_pub_s[20]; net_format_ip(net_public_ip_ok ? net_public_ip : net_my_ip, my_pub_s);
+   223	        draw_string(16, 10, "WOLF3D PRZEGLADARKA AKTYWNYCH LOBBY | TWOJE IP:", 0x00FFFF00);
+   224	        draw_string(410, 10, my_pub_s, 0x0000FF00);
+   225	
+   226	        tex2d_rect(32, 48, 960, 28, 0x00182438);
+   227	        draw_string(44, 56, "[I] DODAJ IP ROUTERA ZNAJOMEGO (ZAPISZE SIE NA STALE)   |   [R] ODSWIEZ SKAN   |   [ESC] WROC", 0x0000FFFF);
+   228	
+   229	        for (int i = 0; i < 10; i++) {
+   230	            int ry = 88 + i * 56;
+   231	            tex2d_rect(32, ry, 960, 46, (i == sel) ? 0x001E3F7A : 0x00121A2E);
+   232	            if (w3d_srv_list[i].active) {
+   233	                char ip_s[20], dm_s[12];
+   234	                net_format_ip(w3d_srv_list[i].ip, ip_s);
+   235	                w3d_num_str(w3d_srv_list[i].dim > 0 ? w3d_srv_list[i].dim : 32, dm_s);
+   236	                draw_string(48, ry + 15, w3d_srv_list[i].is_saved ? "[ZAPISANY]" : "[WYKRYTY] ", w3d_srv_list[i].is_saved ? 0x00FFAA00 : 0x0000FF00);
+   237	                draw_string(145, ry + 15, w3d_srv_list[i].name, 0x00FFFFFF);
+   238	                draw_string(350, ry + 15, "IP:", 0x0000FFFF);
+   239	                draw_string(382, ry + 15, ip_s, 0x0000FF00);
+   240	                draw_string(580, ry + 15, "MAPA:", 0x0000FFFF);
+   241	                draw_string(630, ry + 15, dm_s, 0x00FFFF00);
+   242	                draw_string(655, ry + 15, "x", 0x00FFFF00);
+   243	                draw_string(668, ry + 15, dm_s, 0x00FFFF00);
+   244	                draw_string(760, ry + 15, "[ENTER = DOLACZ]", 0x0000FF88);
+   245	            } else {
+   246	                draw_string(48, ry + 15, "(wolny slot listy - wcisnij [I] aby dodac IP routera lub czekaj na wykrycie)", 0x00445566);
+   247	            }
+   248	        }
+   249	        tex2d_rect(0, 736, 1024, 32, 0x00182438);
+   250	        draw_string(16, 744, status, 0x0000FFFF);
+   251	
+   252	        char k = sh_get_char();
+   253	        if (k == 0) { kernel_delay_ms(20); continue; }
+   254	        if (k == 27) return 0;
+   255	        if (k == 'w' || k == 'W' || k == 0x11) sel = (sel + 9) % 10;
+   256	        if (k == 's' || k == 'S' || k == 0x12) sel = (sel + 1) % 10;
+   257	        if (k == 'r' || k == 'R') { scan_t = 0; status = "Ponowne skanowanie sieci..."; }
+   258	        if (k == 'i' || k == 'I') {
+   259	            if (w3d_prompt_ip_dialog(ip_input, out_ip)) {
+   260	                w3d_save_server_to_disk("SERWER_WAN", out_ip, 32);
+   261	                w3d_load_saved_servers();
+   262	                status = "Zapisano adres routera na dysku! Wybierz go i wcisnij ENTER.";
+   263	            }
+   264	        }
+   265	        if ((k == 'd' || k == 'D') && w3d_srv_list[sel].active) {
+   266	            w3d_srv_list[sel].active = 0; w3d_srv_list[sel].is_saved = 0;
+   267	            status = "Usunieto wpis z listy.";
+   268	        if (sel == 2 && act == 1) {
+   269	            if (!w3d_prompt_map_size(&arena_dim)) continue;
+   270	            w3d_cur_w = arena_dim; w3d_cur_h = arena_dim;
+   271	            w3d_reset_doors();
+   272	            for (int x = 0; x < W3D_MAX_W; x++)
+   273	                for (int y = 0; y < W3D_MAX_H; y++)
+   274	                    w3d_map[x][y] = (x == 0 || y == 0 || x >= w3d_cur_w - 1 || y >= w3d_cur_h - 1) ? 1 : 0;
+   275	            for (int i = 0; i < W3D_MAX_ENT; i++) w3d_ents[i].active = 0;
+   276	            for (int i = 0; i < W3D_MAX_PROJ; i++) w3d_projs[i].active = 0;
+   277	            w3d_start_gx = 2; w3d_start_gy = 2;
+   278	            w3d_map_editor();
+   279	            for (int bx = 0; bx < w3d_cur_w; bx++) { w3d_map[bx][0] = 1; w3d_map[bx][w3d_cur_h - 1] = 1; }
+   280	            for (int by = 0; by < w3d_cur_h; by++) { w3d_map[0][by] = 1; w3d_map[w3d_cur_w - 1][by] = 1; }
+   281	            if (w3d_start_gx < 1 || w3d_start_gx >= w3d_cur_w - 1) w3d_start_gx = 2;
+   282	            if (w3d_start_gy < 1 || w3d_start_gy >= w3d_cur_h - 1) w3d_start_gy = 2;
+   283	            w3d_map[w3d_start_gx][w3d_start_gy] = 0;
+   284	            while (sh_get_char() != 0);
+   285	            for (int ki = 0; ki < 128; ki++) sh_key_down[ki] = 0;
+   286	            custom_loaded = 1; dm_mode = 0; break;
+   287	        }
+   288	        if ((sel == 3 || sel == 4) && act == 1) {
+   289	            if (!net_lan_init() || !net_link_up()) {
+   290	                tex2d_rect(262, 330, 500, 80, 0x00880000);
+   291	                draw_string(285, 360, "BLAD: Brak karty sieciowej lub kabla LAN!", 0x00FFFF00);
+   292	                while (sh_get_char() == 0);
+   293	                continue;
+   294	            }
+   295	            if (!net_ip_configured) net_dhcp_discover();
+   296	            if (sel == 3) {
+   297	                int m_sel = 0;
+   298	                const char* m_opts[2] = {"1. GENEROWANA ARENA DEATHMATCH (16x16..64x64)", "2. WCZYTAJ WLASNA MAPE Z DYSKU (.W3D)"};
+   299	                if (tex_window_dialog("WYBIERZ MAPE DO MECZU DEATHMATCH", m_opts, 0, 2, &m_sel) == -1) continue;
+   300	                if (m_sel == 1) {
+   301	                    static char dm_fn[16] = "MAPA1.W3D";
+   302	                    if (fs_file_dialog(0, "WYBIERZ MAPE DEATHMATCH (.W3D)", dm_fn) && w3d_load_custom_map(dm_fn)) custom_loaded = 1;
+   303	                    else continue;
+   304	                } else {
+   305	                    if (!w3d_prompt_map_size(&arena_dim)) continue;
+   306	                    custom_loaded = 0;
+   307	                }
+   308	                dm_mode = 1; break;
+   309	            }
+   310	            if (sel == 4 && w3d_lobby_browser_ui(ip_input, peer_ip)) { dm_mode = 2; break; }
+   311	        }
+   312	    }
+   313	
+   314	    int level = 1, hp = 100, armor = 0, ammo = 50, score = 0, stamina = 100;
+   315	    int gren_inv[14] = {0,0,0,0,0,0,0,0,0,0,0, 2, 1, 1}, gren_type = 11;
+   316	    int cur_weapon = 1, has_weapons[7] = {0, 1, 0, 0, 0, 0, 0};
+   317	    int active_slot = 0;
+   318	    w3d_inv_reset();
+   319	    int buff_speed = 0, buff_strength = 0, buff_jammer = 0, peer_jammed = 0;
+   320	    int my_frags = 0, peer_frags = 0;
+   321	    int px = (custom_loaded ? w3d_start_gx : 3) * 256 + 128;
+   322	    int py = (custom_loaded ? w3d_start_gy : 15) * 256 + 128;
+   323	    int angle = 0;
+   324	
+   325	    if (dm_mode > 0) {
+   326	        if (!custom_loaded) w3d_build_deathmatch_arena(arena_dim);
+   327	        else {
+   328	            for (int i = 0; i < W3D_MAX_PROJ; i++) w3d_projs[i].active = 0;
+   329	            for (int i = W3D_MAX_ENT - 1; i >= 1; i--) w3d_ents[i] = w3d_ents[i - 1];
+   330	            for (int i = 1; i < W3D_MAX_ENT; i++)
+   331	                if (w3d_ents[i].active && (w3d_ents[i].type <= 2 || w3d_ents[i].type == 6)) w3d_ents[i].active = 0;
+   332	            w3d_ents[0] = (W3DEntity){1, 1, 1, (w3d_cur_w - 4) * 256 + 128, (w3d_cur_h - 4) * 256 + 128, 100, 100, 92, 0, 0, 0, 0};
+   333	        }
+   334	        int far_sp = w3d_cur_w - 4;
+   335	        if (dm_mode == 1) {
+   336	            px = 3 * 256 + 128; py = 3 * 256 + 128; angle = 45;
+   337	            w3d_ents[0].x = far_sp * 256 + 128; w3d_ents[0].y = far_sp * 256 + 128;
+   338	        } else {
+   339	            px = far_sp * 256 + 128; py = far_sp * 256 + 128; angle = 225;
+   340	            w3d_ents[0].x = 3 * 256 + 128; w3d_ents[0].y = 3 * 256 + 128;
+   341	        }
+   342	        net_nat_open_port(W3D_DM_PORT);
+   343	        char my_ip_txt[20]; net_format_ip(net_my_ip, my_ip_txt);
+   344	        char pub_ip_txt[20]; net_format_ip(net_public_ip_ok ? net_public_ip : net_my_ip, pub_ip_txt);
+   345	        tex2d_cls(0x000A1020);
+   346	        tex2d_rect(180, 200, 664, 250, 0x00142038);
+   347	        draw_string(205, 230, "WOLF3D LOBBY | IP LAN:", 0x0000FFFF);
+   348	        draw_string(400, 230, my_ip_txt, 0x0000FF00);
+   349	        draw_string(545, 230, "PUBLICZNE IP:", 0x00FFFF00);
+   350	        draw_string(665, 230, pub_ip_txt, 0x0000FF00);
+   351	        draw_string(205, 275, dm_mode == 1 ? "HOST: Lobby widoczne w sieci! Oczekiwanie na gracza..." : "KLIENT: Laczenie z wybranym serwerem...", 0x00FFFF00);
+   352	        draw_string(205, 315, net_upnp_ok ? "PORT UDP 7777: OTWARTY AUTOMATYCZNIE (UPnP/NAT-PMP)" : "PORT UDP 7777: GOTOWY (STUN / HOLE PUNCHING)", 0x0000FF88);
+   353	        draw_string(205, 370, "[ESC] Anuluj", 0x00FF6666);
+   354	
+   355	        W3DDeathmatchPkt hello = {{'W','3','D','M'}, (uint8_t)(dm_mode == 1 ? 11 : 10), (int16_t)px, (int16_t)py, (int16_t)angle, 100, 0, 0, 0};
+   356	        int attempts = 0, connected = 0;
+   357	        while (!connected) {
+   358	            if (sh_get_char() == 27) { sh_render_screen(1); return; }
+   359	            if (dm_mode == 1) {
+   360	                W3DLobbyBeacon bcn = {{'W','3','D','L'}, "LOTOS_HOST", (uint8_t)w3d_cur_w, {net_public_ip[0],net_public_ip[1],net_public_ip[2],net_public_ip[3]}, {net_my_ip[0],net_my_ip[1],net_my_ip[2],net_my_ip[3]}};
+   361	                uint8_t bcast_l[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+   362	                net_send_raw_eth(bcast_l, 0x88BA, &bcn, sizeof(bcn));
+   363	                uint8_t bcast_ip4[4] = {255,255,255,255};
+   364	                udp_send(W3D_DM_PORT, bcast_ip4, W3D_DM_PORT, &bcn, sizeof(bcn));
+   365	                uint8_t sip[4]; uint16_t sport = 0, rlen = 0; W3DDeathmatchPkt rx;
+   366	                if (udp_recv(W3D_DM_PORT, sip, &sport, (uint8_t*)&rx, sizeof(rx), &rlen) && rlen >= sizeof(W3DDeathmatchPkt) && rx.magic[0] == 'W') {
+   367	                    for (int i = 0; i < 4; i++) peer_ip[i] = sip[i];
+   368	                    peer_port = sport; w3d_ents[0].x = rx.x; w3d_ents[0].y = rx.y;
+   369	                    w3d_dm_send(peer_ip, peer_port, &hello);
+   370	                    uint8_t* mflat = (uint8_t*)w3d_map;
+   371	                    uint8_t bcast_m[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
+   372	                    static uint8_t mpkt[1030];
+   373	                    for (int rep = 0; rep < 3; rep++) {
+   374	                        for (int p = 0; p < 4; p++) {
+   375	                            mpkt[0] = (uint8_t)p; mpkt[1] = (uint8_t)w3d_cur_w; mpkt[2] = (uint8_t)w3d_cur_h;
+   376	                            for (int b = 0; b < 1024; b++) mpkt[3 + b] = mflat[p * 1024 + b];
+   377	                            net_send_raw_eth(bcast_m, 0x88B7, mpkt, 1027);
+   378	                            udp_send(W3D_DM_PORT, peer_ip, peer_port, mpkt, 1027);
+   379	                            kernel_delay_ms(6);
+   380	                        }
+   381	                    }
+   382	                    connected = 1;
+   383	                }
+   384	            } else {
+   385	                w3d_dm_send(peer_ip, peer_port, &hello);
+   386	                uint8_t sip[4]; uint16_t sport = 0, rlen = 0; W3DDeathmatchPkt rx;
+   387	                if (udp_recv(W3D_DM_PORT, sip, &sport, (uint8_t*)&rx, sizeof(rx), &rlen) && rlen >= sizeof(W3DDeathmatchPkt) && rx.magic[0] == 'W') {
+   388	                    w3d_ents[0].x = rx.x; w3d_ents[0].y = rx.y;
+   389	                    int got_parts = 0; uint8_t* mflat = (uint8_t*)w3d_map;
+   390	                    for (int mw = 0; mw < 40 && got_parts < 15; mw++) {
+   391	                        uint8_t mmac[6]; uint16_t met = 0; static uint8_t mraw[1520];
+   392	                        uint16_t mlen = net_recv_raw_eth(mmac, &met, mraw, 1500);
+   393	                        if (met == ETH_TYPE_IPV4 && mlen >= 28 + 1027 && mraw[9] == IP_PROTO_UDP) { mlen -= 28; for (int k = 0; k < mlen; k++) mraw[k] = mraw[28 + k]; met = 0x88B7; }
+   394	                        if (mlen >= 1027 && met == 0x88B7 && mraw[0] < 4) {
+   395	                            int p = mraw[0];
+   396	if (mraw[1] >= 16 && mraw[1] <= 64) { w3d_cur_w = mraw[1]; w3d_cur_h = mraw[2]; }
+   397	for (int b = 0; b < 1024; b++) mflat[p * 1024 + b] = mraw[3 + b];
+   398	got_parts |= (1 << p);
+   399	}
+   400	kernel_delay_ms(5);
+   401	}
+   402	int nf = w3d_cur_w - 4;
+   403	px = nf * 256 + 128; py = nf * 256 + 128;
+   404	connected = 1;
+   405	} else if (++attempts >= 50) { sh_render_screen(1); return; }
+   406	}
+   407	kernel_delay_ms(50);
+   408	}

@@ -152,18 +152,19 @@ static void tex2d_init_defaults(void)
 void tex2d_blit(int id, int px, int py)
 {
     tex2d_init_defaults();
-    if (id < 0 || id >= TEX_MAX_SLOTS) return;
+    if (!framebuffer || id < 0 || id >= TEX_MAX_SLOTS) return;
     int w = tex_slots[id].w, h = tex_slots[id].h;
     for (int dy = 0; dy < h; dy++)
     {
         int sy = py + dy;
-        if (sy < 0 || sy >= 768) continue;
+        if (sy < 0 || sy >= (int)framebuffer_height) continue;
+        unsigned int* row = (unsigned int*)((unsigned char*)framebuffer + (unsigned int)sy * framebuffer_pitch);
         for (int dx = 0; dx < w; dx++)
         {
             int sx = px + dx;
-            if (sx < 0 || sx >= 1024) continue;
+            if (sx < 0 || sx >= (int)framebuffer_width) continue;
             unsigned int col = tex_slots[id].pixels[dx][dy];
-            if (col != TEX_TRANS) put_pixel(sx, sy, col);
+            if (col != TEX_TRANS) row[sx] = col;
         }
     }
 }
@@ -196,30 +197,30 @@ int tex2d_poll_key(void)
 // Nowoczesne okno dialogowe oparte na pikselach 1024x768
 int tex_window_dialog(const char* title, const char** labels, const char** values, int count, int* sel_out)
 {
-    int w = 580, h = 95 + count * 42;
+    int w = 640, h = 95 + count * 42;
     int x = (1024 - w) / 2, y = (768 - h) / 2;
-    int cur = 0;
+    int cur = (sel_out && *sel_out >= 0 && *sel_out < count) ? *sel_out : 0;
+
+    tex2d_rect(x + 8, y + 8, w, h, 0x0004060A);
+    tex2d_rect(x, y, w, h, 0x00141C2E);
+    tex2d_rect(x, y, w, 34, 0x000055AA);
+    tex2d_rect(x, y + h - 4, w, 4, 0x000055AA);
+    tex2d_rect(x, y, 4, h, 0x000055AA);
+    tex2d_rect(x + w - 4, y, 4, h, 0x000055AA);
+    draw_string(x + 16, y + 10, title, 0x00FFFF00);
 
     while (1)
     {
-        tex2d_rect(x + 8, y + 8, w, h, 0x0004060A);
-        tex2d_rect(x, y, w, h, 0x00141C2E);
-        tex2d_rect(x, y, w, 34, 0x000055AA);
-        tex2d_rect(x, y + h - 4, w, 4, 0x000055AA);
-        tex2d_rect(x, y, 4, h, 0x000055AA);
-        tex2d_rect(x + w - 4, y, 4, h, 0x000055AA);
-
-        draw_string(x + 16, y + 10, title, 0x00FFFF00);
-
         for (int i = 0; i < count; i++)
         {
             int ry = y + 52 + i * 42;
-            if (i == cur) tex2d_rect(x + 14, ry - 6, w - 28, 30, 0x00244880);
+            tex2d_rect(x + 14, ry - 6, w - 28, 30, (i == cur) ? 0x00244880 : 0x00141C2E);
             draw_string(x + 26, ry, labels[i], (i == cur) ? 0x00FFFF00 : 0x00FFFFFF);
-            if (values && values[i]) draw_string(x + 320, ry, values[i], 0x0000FF00);
+            if (values && values[i]) draw_string(x + 340, ry, values[i], 0x0000FF00);
         }
 
-        char k = 0; while ((k = sh_get_char()) == 0);
+        char k = 0;
+        while ((k = sh_get_char()) == 0);
         if (k == 27) return -1;
         if (k == 'w' || k == 'W' || k == 0x11) cur = (cur + count - 1) % count;
         if (k == 's' || k == 'S' || k == 0x12) cur = (cur + 1) % count;

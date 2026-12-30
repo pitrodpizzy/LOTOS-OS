@@ -379,9 +379,7 @@ int ata_read_sector(unsigned int lba, unsigned char* buffer)
 
     if (!ata_wait_drq()) return 0;
 
-    unsigned short* ptr = (unsigned short*)buffer;
-    for (int i = 0; i < 256; i++)
-        ptr[i] = io_inw(ATA_DATA);
+    __asm__ volatile ("rep insw" : "+D"(buffer) : "d"(ATA_DATA), "c"(256) : "memory");
 
     return 1;
 }
@@ -405,9 +403,7 @@ int ata_write_sector(unsigned int lba, const unsigned char* buffer)
 
     if (!ata_wait_drq()) return 0;
 
-    const unsigned short* ptr = (const unsigned short*)buffer;
-    for (int i = 0; i < 256; i++)
-        io_outw(ATA_DATA, ptr[i]);
+    __asm__ volatile ("rep outsw" : "+S"(buffer) : "d"(ATA_DATA), "c"(256));
 
     io_outb(ATA_COMMAND, 0xE7); // CACHE FLUSH
     ata_wait_not_busy();
@@ -1008,6 +1004,17 @@ return 1;
 }
 return 0;
 }
+static void fat32_set_next_cluster(MountedVolume* vol, unsigned int clus, unsigned int next_val)
+{
+    unsigned int fat_sec = vol->fat_lba + (clus / 128);
+    unsigned int fat_off = clus % 128;
+    unsigned char fsec[512];
+    if (!ata_read_sector(fat_sec, fsec)) return;
+    ((unsigned int*)fsec)[fat_off] = next_val;
+    ata_write_sector(fat_sec, fsec);
+    ata_write_sector(fat_sec + vol->fat_size_secs, fsec);
+}
+
 int fat32_write_file(MountedVolume* vol, const char* filename_83, const unsigned char* data, unsigned int size)
 {
 if (!vol->mounted || vol->read_only || vol->fs_type != FS_FAT32_RW)
@@ -1016,14 +1023,22 @@ char target83[11];
 fat32_format_83_name(filename_83, target83);
 unsigned int free_clus = fat32_alloc_cluster(vol);
 if (free_clus == 0) return 0;
-unsigned int data_lba = fat32_cluster_to_lba(vol, free_clus);
-unsigned int written = 0;
-for (unsigned int s = 0; s < vol->sec_per_clus; s++)
+unsigned int cur_clus = free_clus, written = 0;
+while (1)
 {
-unsigned char dsec[512];
-for (int b = 0; b < 512; b++)
-dsec[b] = (written < size) ? data[written++] : 0;
-ata_write_sector(data_lba + s, dsec);
+    unsigned int data_lba = fat32_cluster_to_lba(vol, cur_clus);
+    for (unsigned int s = 0; s < vol->sec_per_clus; s++)
+    {
+        unsigned char dsec[512];
+        for (int b = 0; b < 512; b++)
+            dsec[b] = (written < size) ? data[written++] : 0;
+        ata_write_sector(data_lba + s, dsec);
+    }
+    if (written >= size) break;
+    unsigned int nxt = fat32_alloc_cluster(vol);
+    if (nxt == 0) break;
+    fat32_set_next_cluster(vol, cur_clus, nxt);
+    cur_clus = nxt;
 }
 unsigned int dir_lba = fat32_cluster_to_lba(vol, vol->current_dir_cluster);
 unsigned char rsec[512];
