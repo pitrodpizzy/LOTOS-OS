@@ -3,6 +3,7 @@
 
 #include "tex2d_engine.h"
 #include "net_stack.h"
+#include "smp_mt.h"
 
 extern unsigned int* framebuffer;
 extern unsigned int framebuffer_pitch;
@@ -39,28 +40,46 @@ static unsigned int w3d_wall_tex_dark[17][32][32];
 static unsigned int w3d_spr_tex[26][32][32];
 static int w3d_spr_x0[26], w3d_spr_x1[26], w3d_spr_y0[26], w3d_spr_y1[26];
 static int w3d_assets_ready = 0;
+static int w3d_tex_idx = 1; // 0=16x16, 1=32x32 (Domyslna), 2=48x48, 3=64x64, 4=128x128
+static const int w3d_tex_sizes[5] = { 16, 32, 48, 64, 128 };
+static const char* w3d_tex_lbl[5] = {
+    "16x16 [RETRO DOOM LOW]",
+    "32x32 [KLASYCZNA]",
+    "48x48 [SREDNIA HD]",
+    "64x64 [WYSOKA DETAL]",
+    "128x128 [ULTRA HD]"
+};
+static unsigned int w3d_wall_hd[17][128][128];
+static unsigned int w3d_wall_hd_dark[17][128][128];
+static unsigned int w3d_spr_hd[26][128][128];
+static int w3d_hd_x0[26], w3d_hd_x1[26], w3d_hd_y0[26], w3d_hd_y1[26];
+static int w3d_built_tex_sz = 0;
 
-static unsigned char w3d_map[W3D_MAX_W][W3D_MAX_H];
-static unsigned char w3d_door_open[W3D_MAX_W][W3D_MAX_H];
-static unsigned char w3d_door_state[W3D_MAX_W][W3D_MAX_H];
-static unsigned short w3d_door_timer[W3D_MAX_W][W3D_MAX_H];
-static int w3d_tp_cd = 0;
+static unsigned int w3d_lerp_col(unsigned int c1, unsigned int c2, int t256)
+{
+    int r1 = (c1 >> 16) & 0xFF, g1 = (c1 >> 8) & 0xFF, b1 = c1 & 0xFF;
+    int r2 = (c2 >> 16) & 0xFF, g2 = (c2 >> 8) & 0xFF, b2 = c2 & 0xFF;
+    int r = r1 + (((r2 - r1) * t256) >> 8);
+    int g = g1 + (((g2 - g1) * t256) >> 8);
+    int b = b1 + (((b2 - b1) * t256) >> 8);
+    return ((unsigned int)(r & 0xFF) << 16) | ((unsigned int)(g & 0xFF) << 8) | (unsigned int)(b & 0xFF);
+}
 
-typedef struct { uint8_t x, y, type; } W3DPortalNode;
-static W3DPortalNode w3d_portals[32];
-static int w3d_portal_cnt = 0;
 
-static int w3d_zbuf[512];
-
-static int w3d_res_idx  = 2; // 0=64, 1=128, 2=256 (Domyslna), 3=512
-static int w3d_qual_idx = 2; // 0=32 kroki, 1=48 krokow, 2=72 kroki, 3=96 krokow + Mgla
-static const int w3d_res_rays[4]  = { 64, 128, 256, 512 };
-static const int w3d_res_strip[4] = { 16,   8,   4,   2 };
-static const char* w3d_res_lbl[4] = {
-    "64 PROMIENI [TURBO PENTIUM]",
-    "128 PROMIENI [SZYBKA]",
-    "256 PROMIENI [DOMYSLNA HD]",
-    "512 PROMIENI [ULTRA OSTRO]"
+static int w3d_zbuf[2048];
+static int w3d_res_idx  = 2;
+static int w3d_qual_idx = 2;
+static int w3d_mt_enabled = 1;
+static int w3d_mt_threads = 10;
+static const int w3d_res_rays[6]  = { 64, 128, 256, 512, 1024, 2048 };
+static const int w3d_res_strip[6] = { 16,   8,   4,   2,    1,    1 };
+static const char* w3d_res_lbl[6] = {
+    "64x672 [TURBO PENTIUM]",
+    "128x672 [SZYBKA]",
+    "256x672 [DOMYSLNA]",
+    "512x672 [OSTRO]",
+    "1024x672 [NATYWNA 1:1 FULL]",
+    "2048x653 [TEST SMP 2048]"
 };
 static const int w3d_qual_steps[4] = { 32, 48, 72, 96 };
 static const char* w3d_qual_lbl[4] = {
@@ -69,89 +88,7 @@ static const char* w3d_qual_lbl[4] = {
     "3/4 [ZASIEG 72 - STANDARD]",
     "4/4 [ZASIEG 96 + MGLA GLEBI]"
 };
-
-static void w3d_gfx_options_ui(void)
-{
-    int gsel = 0;
-    while (sh_get_char() != 0);
-    for (int ki = 0; ki < 128; ki++) sh_key_down[ki] = 0;
-    while (1) {
-        char vr[64] = "[....] ";
-        for (int b = 0; b < 4; b++) vr[1 + b] = (b <= w3d_res_idx) ? '#' : '-';
-        int p = 7; for (int i = 0; w3d_res_lbl[w3d_res_idx][i] && p < 62; i++) vr[p++] = w3d_res_lbl[w3d_res_idx][i];
-        vr[p] = 0;
-
-        char vq[64] = "[....] ";
-        for (int b = 0; b < 4; b++) vq[1 + b] = (b <= w3d_qual_idx) ? '#' : '-';
-        p = 7; for (int i = 0; w3d_qual_lbl[w3d_qual_idx][i] && p < 62; i++) vq[p++] = w3d_qual_lbl[w3d_qual_idx][i];
-        vq[p] = 0;
-
-        const char* gl[3] = {
-            "GESTOSC PROMIENI (Lewo/Prawo):",
-            "ZASIEG / MGLA GLEBI (Lewo/Prawo):",
-            "POWROT DO GRY / MENU"
-        };
-        const char* gv[3] = { vr, vq, "[ENTER / ESC / O]" };
-        int act = tex_window_dialog("WOLF3D - USTAWIENIA GRAFIKI [O]", gl, gv, 3, &gsel);
-        if (act == -1 || (gsel == 2 && act == 1)) break;
-        if (gsel == 0) {
-            if (act == -2 && w3d_res_idx > 0) w3d_res_idx--;
-            else if ((act == 2 || act == 1) && w3d_res_idx < 3) w3d_res_idx++;
-            else if (act == 1 && w3d_res_idx == 3) w3d_res_idx = 0;
-        } else if (gsel == 1) {
-            if (act == -2 && w3d_qual_idx > 0) w3d_qual_idx--;
-            else if ((act == 2 || act == 1) && w3d_qual_idx < 3) w3d_qual_idx++;
-            else if (act == 1 && w3d_qual_idx == 3) w3d_qual_idx = 0;
-        }
-    }
-    while (sh_get_char() != 0);
-    for (int ki = 0; ki < 128; ki++) sh_key_down[ki] = 0;
-}
-
-static unsigned int w3d_backbuf[W3D_VIEW_W * W3D_VIEW_H] __attribute__((aligned(16)));
-
-typedef struct {
-    int active, alive, type;
-    int x, y, hp, max_hp, radius;
-    int hurt_timer, ai_cd, shoot_cd, respawn_cd;
-} W3DEntity;
-
-typedef struct {
-    int active, owner, tex_id;
-    int x, y, vx, vy, dmg, fuse, z, vz;
-} W3DProjectile;
-
-typedef struct {
-    char magic[4];
-    uint8_t pkt_type;
-    int16_t x, y, angle, hp, frags;
-    uint8_t firing, hit_dmg;
-    int16_t vx, vy;
-    uint8_t proj_tex;
-    char chat_txt[48];
-} __attribute__((packed)) W3DDeathmatchPkt;
-
-#define W3D_MAX_ENT  64
-#define W3D_MAX_PROJ 64
-static W3DEntity w3d_ents[W3D_MAX_ENT];
-static W3DProjectile w3d_projs[W3D_MAX_PROJ];
-
-static void w3d_rebuild_portal_cache(void)
-{
-    w3d_portal_cnt = 0;
-    for (int mx = 1; mx < w3d_cur_w - 1; mx++)
-        for (int my = 1; my < w3d_cur_h - 1; my++)
-            if (w3d_map[mx][my] >= 12 && w3d_map[mx][my] <= 16 && w3d_portal_cnt < 32)
-                w3d_portals[w3d_portal_cnt++] = (W3DPortalNode){(uint8_t)mx, (uint8_t)my, w3d_map[mx][my]};
-}
-
-static void w3d_reset_doors(void)
-{
-    for (int x = 0; x < W3D_MAX_W; x++)
-        for (int y = 0; y < W3D_MAX_H; y++) {
-            w3d_door_open[x][y] = 0; w3d_door_state[x][y] = 0; w3d_door_timer[x][y] = 0;
-        }
-}
+static void w3d_rebuild_hd_textures(void);
 
 static void w3d_init_trig(void)
 {
@@ -254,23 +191,11 @@ static void w3d_init_assets(void)
             if (y >= 19 && y <= 29 && x >= 8 && x <= 23) w3d_spr_tex[4][x][y] = (y == 22 || y == 26) ? 0x00FFAA00 : 0x00335522;
             if ((y >= 16 && y <= 23 && x >= 11 && x <= 20) || (y >= 24 && y <= 29 && x >= 14 && x <= 17) || (y >= 28 && y <= 30 && x >= 11 && x <= 20)) w3d_spr_tex[5][x][y] = 0x00FFDD00;
 
-            if (y >= 1 && y <= 4 && x >= 10 && x <= 21) w3d_spr_tex[6][x][y] = (x <= 14 && y == 1) ? 0x0018100A : 0x002A1A10;
-            else if (y >= 5 && y <= 11 && x >= 10 && x <= 21) {
-                unsigned int fc = 0x00FFCC99;
-                if (y == 6 && (x == 13 || x == 18)) fc = 0x00000000;
-                else if ((y == 9 || y == 10) && x >= 14 && x <= 17) fc = 0x00111111;
-                else if (y == 11 && x >= 13 && x <= 18) fc = 0x00CC6655;
-                w3d_spr_tex[6][x][y] = fc;
-            }
-            else if (y >= 12 && y <= 23 && x >= 6 && x <= 25) {
-                unsigned int mc = 0x005A421E;
-                if (y == 19) mc = 0x00181008;
-                else if (x >= 14 && x <= 17) mc = 0x00EE1111;
-                else if ((x == 10 || x == 21) && (y == 14 || y == 16)) mc = 0x00FFDD00;
-                w3d_spr_tex[6][x][y] = mc;
-            }
-            else if (y >= 24 && y <= 31 && ((x >= 8 && x <= 14) || (x >= 17 && x <= 23))) w3d_spr_tex[6][x][y] = (y >= 27) ? 0x00111111 : 0x002E2214;
-            if (y >= 14 && y <= 18 && ((x >= 1 && x <= 8) || (x >= 23 && x <= 30))) w3d_spr_tex[6][x][y] = (x <= 2 || x >= 29) ? 0x00FF6600 : 0x0028303C;
+            if (y >= 1 && y <= 4 && x >= 10 && x <= 21) w3d_spr_tex[6][x][y] = (y == 4) ? 0x00111111 : 0x00775522;
+            else if (y >= 5 && y <= 11 && x >= 11 && x <= 20) w3d_spr_tex[6][x][y] = 0x00FFCC99;
+            else if (y >= 12 && y <= 23 && x >= 6 && x <= 25) w3d_spr_tex[6][x][y] = (y == 19) ? 0x00221100 : ((x >= 14 && x <= 17) ? 0x00CC1111 : 0x00664418);
+else if (y >= 24 && y <= 31 && ((x >= 8 && x <= 14) || (x >= 17 && x <= 23))) w3d_spr_tex[6][x][y] = (y >= 28) ? 0x00111111 : 0x00332211;
+if (y >= 14 && y <= 18 && ((x >= 2 && x <= 8) || (x >= 23 && x <= 29))) w3d_spr_tex[6][x][y] = 0x00333844;
 int dx = x - 16, dy = y - 16, d2 = dx * dx + dy * dy;
 if (d2 <= 36) w3d_spr_tex[7][x][y] = (d2 <= 12) ? 0x00FFFFFF : 0x00FF6600;
 if (y >= 15 && y <= 30 && x >= 6 && x <= 25) w3d_spr_tex[8][x][y] = (y <= 17 || y >= 28 || x <= 8 || x >= 23) ? 0x00303844 : ((y == 22 || y == 23) ? 0x0022262E : ((x >= 14 && x <= 17 && y >= 20 && y <= 25) ? 0x00FFCC00 : 0x007A4B1E));
@@ -319,7 +244,258 @@ if (y < y0) y0 = y; if (y > y1) y1 = y;
 if (x0 > x1) { x0 = 0; x1 = 31; y0 = 0; y1 = 31; }
 w3d_spr_x0[id] = x0; w3d_spr_x1[id] = x1; w3d_spr_y0[id] = y0; w3d_spr_y1[id] = y1;
 }
+w3d_rebuild_hd_textures();
 }
+
+static void w3d_rebuild_hd_textures(void)
+{
+    int T = w3d_tex_sizes[w3d_tex_idx];
+    if (w3d_built_tex_sz == T) return;
+    w3d_built_tex_sz = T;
+
+    for (int id = 1; id <= 16; id++) {
+        for (int x = 0; x < T; x++) {
+            int fx = (x * 31 * 256) / (T > 1 ? (T - 1) : 1);
+            int x0 = fx >> 8, x1 = (x0 < 31) ? (x0 + 1) : 31, tx = fx & 255;
+            for (int y = 0; y < T; y++) {
+                int fy = (y * 31 * 256) / (T > 1 ? (T - 1) : 1);
+                int y0 = fy >> 8, y1 = (y0 < 31) ? (y0 + 1) : 31, ty = fy & 255;
+                unsigned int col;
+                if (T <= 32) {
+                    col = w3d_wall_tex[id][(x * 32) / T][(y * 32) / T];
+                } else {
+                    unsigned int c00 = w3d_wall_tex[id][x0][y0];
+                    unsigned int c10 = w3d_wall_tex[id][x1][y0];
+                    unsigned int c01 = w3d_wall_tex[id][x0][y1];
+                    unsigned int c11 = w3d_wall_tex[id][x1][y1];
+                    col = w3d_lerp_col(w3d_lerp_col(c00, c10, tx), w3d_lerp_col(c01, c11, tx), ty);
+
+                    int u = (x * 128) / T;
+                    int v = (y * 128) / T;
+                    unsigned int h = (unsigned int)((x * 73856093U) ^ (y * 19349663U) ^ (id * 83492791U));
+                    int delta = (int)((h >> 8) % 13) - 6;
+
+                    // Zaawansowane detale HD dla rozdzielczosci 48x48, 64x64 i 128x128!
+                    int base_id = (id >= 13) ? (id - 12) : id;
+                    if (base_id == 1 || base_id == 4) {
+                        // Cegla 3D z fazowaniem krawedzi, gleboka zaprawa i peknieciami
+                        int row = v / 16;
+                        int by = v % 16;
+                        int bx = (u + ((row & 1) ? 16 : 0)) % 32;
+                        if (by <= 1 || bx <= 1) {
+                            col = 0x00181414; delta = 0; // Gleboka ciemna zaprawa
+                        } else if (by == 2 || bx == 2) {
+                            delta += 28; // Jasny gorny/lewy rant cegly 3D
+                        } else if (by >= 14 || bx >= 30) {
+                            delta -= 26; // Cien na dole/prawej stronie cegly 3D
+                        }
+                        if (((h >> 16) % 29) == 0) delta -= 22; // Wzery w cegle
+                    } else if (base_id == 2) {
+                        // Kamien z fazowaniem blokow i bogatym mchem
+                        int by = v % 32;
+                        int bx = (u + (((v / 32) & 1) ? 24 : 0)) % 48;
+                        if (by <= 1 || bx <= 1) { col = 0x00101812; delta = 0; }
+                        else if (by == 2 || bx == 2) delta += 24;
+                        else if (by >= 30 || bx >= 46) delta -= 24;
+                        if (by >= 22 && ((h >> 12) % 3 == 0)) {
+                            col = ((h >> 15) & 1) ? 0x00246E32 : 0x00184E22; // Kepki mchu HD
+                            delta = 0;
+                        }
+                    } else if (base_id == 3) {
+                        // Stalowe drzwi / krata z nitami i blyskiem metalu
+                        if (u < 8 || u >= 120 || v < 8 || v >= 120) {
+                            col = 0x00323842;
+                            if ((u == 4 || u == 123) && (v % 16 == 8)) col = 0x00AABBCC; // Nity
+                            if ((v == 4 || v == 123) && (u % 16 == 8)) col = 0x00AABBCC;
+                        } else if (u >= 36 && u <= 92 && v >= 18 && v <= 62) {
+                            int bar = u % 12;
+                            if (bar >= 4 && bar <= 7) col = (bar == 5) ? 0x0099AABB : 0x0022262E;
+                            else col = 0x00080A0E;
+                        }
+                    } else if (base_id == 7 || base_id == 10) {
+                        // Cyber-sciana / Reaktor: ostre panele i neony
+                        if ((u % 32 == 0) || (v % 32 == 0)) delta -= 32;
+                        if ((u % 32 == 1) || (v % 32 == 1)) delta += 26;
+                    }
+
+                    if (id == 4 && u >= 54 && u <= 74 && v >= 22 && v <= 56) {
+                        // Plomien pochodni HD
+                        int dx = u - 64, dy = v - 42;
+                        int d2 = dx * dx + (dy * dy) / 2;
+                        if (d2 < 36) col = 0x00FFFFFF;
+                        else if (d2 < 95) col = 0x00FFEE22;
+                        else if (d2 < 170) col = 0x00FF5500;
+                    }
+
+                    int r = ((col >> 16) & 0xFF) + delta; if (r < 0) r = 0; if (r > 255) r = 255;
+                    int g = ((col >> 8) & 0xFF) + delta;  if (g < 0) g = 0; if (g > 255) g = 255;
+                    int b = (col & 0xFF) + delta;         if (b < 0) b = 0; if (b > 255) b = 255;
+                    col = ((unsigned int)r << 16) | ((unsigned int)g << 8) | (unsigned int)b;
+                }
+                w3d_wall_hd[id][x][y] = col;
+                w3d_wall_hd_dark[id][x][y] = (col >> 1) & 0x007F7F7F;
+            }
+        }
+    }
+
+    // Przeciwnicy i przedmioty w HD (z wyraznym cieniowaniem 3D i detalami przy T >= 48)
+    for (int id = 0; id < 26; id++) {
+        int bx0 = T - 1, bx1 = 0, by0 = T - 1, by1 = 0;
+        for (int x = 0; x < T; x++) {
+            int sx = (x * 32) / T;
+            int fx = (x * 31 * 256) / (T > 1 ? (T - 1) : 1);
+            int x0 = fx >> 8, x1 = (x0 < 31) ? (x0 + 1) : 31, tx = fx & 255;
+            for (int y = 0; y < T; y++) {
+                int sy = (y * 32) / T;
+                unsigned int base_c = w3d_spr_tex[id][sx][sy];
+                if (base_c == 0) {
+                    w3d_spr_hd[id][x][y] = 0;
+                    continue;
+                }
+                unsigned int col = base_c;
+                if (T > 32) {
+                    int fy = (y * 31 * 256) / (T > 1 ? (T - 1) : 1);
+                    int y0 = fy >> 8, y1 = (y0 < 31) ? (y0 + 1) : 31, ty = fy & 255;
+                    unsigned int c00 = w3d_spr_tex[id][x0][y0] ? w3d_spr_tex[id][x0][y0] : base_c;
+                    unsigned int c10 = w3d_spr_tex[id][x1][y0] ? w3d_spr_tex[id][x1][y0] : base_c;
+                    unsigned int c01 = w3d_spr_tex[id][x0][y1] ? w3d_spr_tex[id][x0][y1] : base_c;
+                    unsigned int c11 = w3d_spr_tex[id][x1][y1] ? w3d_spr_tex[id][x1][y1] : base_c;
+                    col = w3d_lerp_col(w3d_lerp_col(c00, c10, tx), w3d_lerp_col(c01, c11, tx), ty);
+
+                    // Kontur i cieniowanie 3D dla wrogow i przedmiotow w HD
+                    int edge = (sx > 0 && w3d_spr_tex[id][sx - 1][sy] == 0) ||
+                               (sx < 31 && w3d_spr_tex[id][sx + 1][sy] == 0) ||
+                               (sy > 0 && w3d_spr_tex[id][sx][sy - 1] == 0) ||
+                               (sy < 31 && w3d_spr_tex[id][sx][sy + 1] == 0);
+                    int shade = edge ? -36 : (16 - ((x * 32) / T));
+                    int r = ((col >> 16) & 0xFF) + shade; if (r < 8) r = 8; if (r > 255) r = 255;
+                    int g = ((col >> 8) & 0xFF) + shade;  if (g < 8) g = 8; if (g > 255) g = 255;
+                    int b = (col & 0xFF) + shade;         if (b < 8) b = 8; if (b > 255) b = 255;
+                    col = ((unsigned int)r << 16) | ((unsigned int)g << 8) | (unsigned int)b;
+                    if (col == 0) col = base_c;
+                }
+                w3d_spr_hd[id][x][y] = col;
+                if (x < bx0) bx0 = x; if (x > bx1) bx1 = x;
+                if (y < by0) by0 = y; if (y > by1) by1 = y;
+            }
+        }
+        if (bx0 > bx1) { bx0 = 0; bx1 = T - 1; by0 = 0; by1 = T - 1; }
+        w3d_hd_x0[id] = bx0; w3d_hd_x1[id] = bx1; w3d_hd_y0[id] = by0; w3d_hd_y1[id] = by1;
+    }
+}
+
+
+static unsigned char w3d_map[W3D_MAX_W][W3D_MAX_H];
+static unsigned char w3d_door_open[W3D_MAX_W][W3D_MAX_H];
+static unsigned char w3d_door_state[W3D_MAX_W][W3D_MAX_H];
+static unsigned short w3d_door_timer[W3D_MAX_W][W3D_MAX_H];
+static int w3d_tp_cd = 0;
+
+typedef struct { uint8_t x, y, type; } W3DPortalNode;
+static W3DPortalNode w3d_portals[32];
+static int w3d_portal_cnt = 0;
+
+static unsigned int w3d_backbuf[W3D_VIEW_W * W3D_VIEW_H] __attribute__((aligned(16)));
+
+typedef struct {
+    int active, alive, type;
+    int x, y, hp, max_hp, radius;
+    int hurt_timer, ai_cd, shoot_cd, respawn_cd;
+} W3DEntity;
+
+typedef struct {
+    int active, owner, tex_id;
+    int x, y, vx, vy, dmg, fuse, z, vz;
+} W3DProjectile;
+
+typedef struct {
+    char magic[4];
+    uint8_t pkt_type;
+    int16_t x, y, angle, hp, frags;
+    uint8_t firing, hit_dmg;
+    int16_t vx, vy;
+    uint8_t proj_tex;
+    char chat_txt[48];
+} __attribute__((packed)) W3DDeathmatchPkt;
+
+#define W3D_MAX_ENT  64
+#define W3D_MAX_PROJ 64
+static W3DEntity w3d_ents[W3D_MAX_ENT];
+static W3DProjectile w3d_projs[W3D_MAX_PROJ];
+
+static void w3d_rebuild_portal_cache(void)
+{
+    w3d_portal_cnt = 0;
+    for (int mx = 1; mx < w3d_cur_w - 1; mx++)
+        for (int my = 1; my < w3d_cur_h - 1; my++)
+            if (w3d_map[mx][my] >= 12 && w3d_map[mx][my] <= 16 && w3d_portal_cnt < 32)
+                w3d_portals[w3d_portal_cnt++] = (W3DPortalNode){(uint8_t)mx, (uint8_t)my, w3d_map[mx][my]};
+}
+
+static void w3d_reset_doors(void)
+{
+    for (int x = 0; x < W3D_MAX_W; x++)
+        for (int y = 0; y < W3D_MAX_H; y++) {
+            w3d_door_open[x][y] = 0; w3d_door_state[x][y] = 0; w3d_door_timer[x][y] = 0;
+        }
+}
+
+static void w3d_gfx_options_ui(void)
+{
+    int gsel = 0;
+    while (sh_get_char() != 0);
+    for (int ki = 0; ki < 128; ki++) sh_key_down[ki] = 0;
+    while (1) {
+        char vmt[48] = "WLACZONA (";
+        int mp = 10, ut = w3d_mt_enabled ? w3d_mt_threads : 1;
+        if (ut >= 10) { vmt[mp++] = '1'; vmt[mp++] = '0'; } else { vmt[mp++] = (char)('0' + ut); }
+        vmt[mp++] = '/';
+        if (smp_online_cpus >= 10) { vmt[mp++] = '1'; vmt[mp++] = '0'; } else { vmt[mp++] = (char)('0' + smp_online_cpus); }
+        const char* sfx = " WATKOW)";
+        for (int si = 0; sfx[si]; si++) vmt[mp++] = sfx[si];
+        vmt[mp] = 0;
+
+        const char* gl[5] = {
+            "1. ROZDZIELCZOSC (64..2048x653):",
+            "2. ZASIEG / MGLA GLEBI:",
+            "3. WIELOWATKOWOSC SMP (1..10):",
+            "4. TEKSTURY HD (16x16..128x128):",
+            "5. POWROT DO GRY / MENU"
+        };
+        const char* gv[5] = {
+            w3d_res_lbl[w3d_res_idx],
+            w3d_qual_lbl[w3d_qual_idx],
+            vmt,
+            w3d_tex_lbl[w3d_tex_idx],
+            "[ENTER / ESC / O]"
+        };
+        int act = tex_window_dialog("WOLF3D - USTAWIENIA GRAFIKI I SMP [O]", gl, gv, 5, &gsel);
+        if (act == -1 || (gsel == 4 && act == 1)) break;
+        if (gsel == 0) {
+            if (act == -2) w3d_res_idx = (w3d_res_idx + 5) % 6;
+            else w3d_res_idx = (w3d_res_idx + 1) % 6;
+        } else if (gsel == 1) {
+            if (act == -2) w3d_qual_idx = (w3d_qual_idx + 3) % 4;
+            else w3d_qual_idx = (w3d_qual_idx + 1) % 4;
+        } else if (gsel == 2) {
+            if (act == -2) {
+                if (w3d_mt_threads > 1) w3d_mt_threads--;
+                else w3d_mt_enabled = 0;
+            } else {
+                if (!w3d_mt_enabled) { w3d_mt_enabled = 1; w3d_mt_threads = 2; }
+                else if (w3d_mt_threads < SMP_MAX_THREADS) w3d_mt_threads++;
+                else { w3d_mt_enabled = 0; w3d_mt_threads = 1; }
+            }
+        } else if (gsel == 3) {
+            if (act == -2) w3d_tex_idx = (w3d_tex_idx + 4) % 5;
+            else w3d_tex_idx = (w3d_tex_idx + 1) % 5;
+            w3d_rebuild_hd_textures();
+        }
+    }
+    while (sh_get_char() != 0);
+    for (int ki = 0; ki < 128; ki++) sh_key_down[ki] = 0;
+}
+
 static unsigned int w3d_rng = 1337;
 static int w3d_rand(int min, int max)
 {
@@ -1090,9 +1266,117 @@ static int w3d_dm_recv(uint8_t out_sip[4], uint16_t* out_sport, W3DDeathmatchPkt
     return 0;
 }
 
+
+typedef struct {
+    int px, py, dirX, dirY, planeX, planeY;
+    int cur_rays, cur_strip, max_steps, use_fog, is_2048;
+    int view_h;
+} W3DRayJobArgs;
+
+static void w3d_raycast_worker(int r_start, int r_end, void* arg)
+{
+    const W3DRayJobArgs* a = (const W3DRayJobArgs*)arg;
+    const uint64_t ceil_col64  = ((uint64_t)0x001E222E << 32) | 0x001E222EULL;
+    const uint64_t floor_col64 = ((uint64_t)0x0034363C << 32) | 0x0034363CULL;
+    const unsigned int view_pitch32 = W3D_VIEW_W;
+    int vh = a->view_h;
+
+    for (int r = r_start; r < r_end; r++) {
+        int cameraX = ((2 * r * 1024) / a->cur_rays) - 1024;
+        int rayDirX = a->dirX + (a->planeX * cameraX) / 1024;
+        int rayDirY = a->dirY + (a->planeY * cameraX) / 1024;
+        if (rayDirX == 0) rayDirX = 1;
+        if (rayDirY == 0) rayDirY = 1;
+
+        int mapX = a->px >> 8, mapY = a->py >> 8;
+        int deltaDistX = 262144 / (rayDirX < 0 ? -rayDirX : rayDirX);
+        int deltaDistY = 262144 / (rayDirY < 0 ? -rayDirY : rayDirY);
+        int stepX = (rayDirX < 0) ? -1 : 1;
+        int sideDistX = (rayDirX < 0) ? (((a->px - (mapX << 8)) * deltaDistX) >> 8) : (((((mapX + 1) << 8) - a->px) * deltaDistX) >> 8);
+        int stepY = (rayDirY < 0) ? -1 : 1;
+        int sideDistY = (rayDirY < 0) ? (((a->py - (mapY << 8)) * deltaDistY) >> 8) : (((((mapY + 1) << 8) - a->py) * deltaDistY) >> 8);
+
+        int hit = 0, side = 0;
+        for (int steps = 0; steps < a->max_steps && !hit; steps++) {
+            if (sideDistX < sideDistY) { sideDistX += deltaDistX; mapX += stepX; side = 0; }
+            else { sideDistY += deltaDistY; mapY += stepY; side = 1; }
+            if (mapX < 0 || mapX >= w3d_cur_w || mapY < 0 || mapY >= w3d_cur_h) hit = 1;
+            else if (w3d_map[mapX][mapY] > 0) {
+                unsigned char cell_h = w3d_map[mapX][mapY];
+                if (cell_h == 3 && w3d_door_open[mapX][mapY] > 0) {
+                    int d_dist = (side == 0) ? (sideDistX - deltaDistX) : (sideDistY - deltaDistY);
+                    int d_wx = (side == 0) ? (a->py + (d_dist * rayDirY) / 1024) : (a->px + (d_dist * rayDirX) / 1024);
+                    int d_off = d_wx & 255;
+                    if ((side == 0 && rayDirX > 0) || (side == 1 && rayDirY < 0)) d_off = 255 - d_off;
+                    if (d_off >= w3d_door_open[mapX][mapY]) hit = 3;
+                } else if (!(cell_h >= 12 && cell_h <= 16)) hit = cell_h;
+            }
+        }
+
+        int perpWallDist = (side == 0) ? (sideDistX - deltaDistX) : (sideDistY - deltaDistY);
+        if (perpWallDist < 32) perpWallDist = 32;
+        w3d_zbuf[r] = perpWallDist;
+
+        // W trybie 2048x653 rysujemy parzyste promienie na ekranie 1024x653 (pelne 2048 promieni policzone przez watki SMP!)
+        if (a->is_2048 && (r & 1)) continue;
+
+        int lineHeight = (vh * 256) / perpWallDist;
+        int drawStart = (vh - lineHeight) >> 1, drawEnd = drawStart + lineHeight;
+        if (drawStart < 0) drawStart = 0;
+        if (drawEnd > vh) drawEnd = vh;
+
+        int wallX = (side == 0) ? (a->py + (perpWallDist * rayDirY) / 1024) : (a->px + (perpWallDist * rayDirX) / 1024);
+        int w_off = wallX & 255;
+        if ((side == 0 && rayDirX > 0) || (side == 1 && rayDirY < 0)) w_off = 255 - w_off;
+        if (hit == 3 && mapX >= 0 && mapX < w3d_cur_w && mapY >= 0 && mapY < w3d_cur_h) w_off -= w3d_door_open[mapX][mapY];
+        if (w_off < 0) w_off = 0;
+
+        int T = w3d_tex_sizes[w3d_tex_idx];
+        int tex_mask = T - 1;
+        int texX = (w_off * T) >> 8;
+        if (texX < 0) texX = 0; if (texX >= T) texX = T - 1;
+        int tex_id = (hit >= 17 && hit <= 20) ? (hit - 4) : ((hit >= 1 && hit <= 12) ? hit : 1);
+        const unsigned int* tex_col = (side == 1) ? w3d_wall_hd_dark[tex_id][texX] : w3d_wall_hd[tex_id][texX];
+        int full_h = lineHeight > 0 ? lineHeight : 1;
+        int tex_step = (T << 16) / full_h, tex_pos = (drawStart - ((vh - full_h) >> 1)) * tex_step;
+
+        int screen_x = a->is_2048 ? (r >> 1) : (r * a->cur_strip);
+        unsigned int* fb_p = w3d_backbuf + screen_x;
+        int y = 0;
+
+        if (a->is_2048 || a->cur_strip == 1) {
+            for (; y < drawStart; y++) { *fb_p = 0x001E222E; fb_p += view_pitch32; }
+            for (; y < drawEnd; y++) {
+                unsigned int col = tex_col[((tex_pos >> 16) % T + T) % T]; tex_pos += tex_step;
+                if (a->use_fog && perpWallDist > 1800) col = (col >> 2) & 0x003F3F3F;
+                else if (a->use_fog && perpWallDist > 1100) col = (col >> 1) & 0x007F7F7F;
+                *fb_p = col; fb_p += view_pitch32;
+            }
+            for (; y < vh; y++) { *fb_p = 0x0034363C; fb_p += view_pitch32; }
+            for (; y < W3D_VIEW_H; y++) { *fb_p = 0x000A0E16; fb_p += view_pitch32; }
+        } else {
+            int pairs = a->cur_strip >> 1;
+            for (; y < drawStart; y++) { uint64_t* f64 = (uint64_t*)fb_p; for (int pr = 0; pr < pairs; pr++) f64[pr] = ceil_col64; fb_p += view_pitch32; }
+            for (; y < drawEnd; y++) {
+                unsigned int col = tex_col[((tex_pos >> 16) % T + T) % T]; tex_pos += tex_step;
+                if (a->use_fog && perpWallDist > 1800) col = (col >> 2) & 0x003F3F3F;
+                else if (a->use_fog && perpWallDist > 1100) col = (col >> 1) & 0x007F7F7F;
+                uint64_t c64 = ((uint64_t)col << 32) | col;
+                uint64_t* f64 = (uint64_t*)fb_p;
+                for (int pr = 0; pr < pairs; pr++) f64[pr] = c64;
+                fb_p += view_pitch32;
+            }
+for (; y < W3D_VIEW_H; y++) { uint64_t* f64 = (uint64_t*)fb_p; for (int pr = 0; pr < pairs; pr++) f64[pr] = floor_col64; fb_p += view_pitch32; }
+}
+}
+}
+
 void wolf3d_game(void)
 {
     if (!framebuffer) return;
+    smp_init();
+    w3d_mt_enabled = 1;
+    w3d_mt_threads = (smp_online_cpus > 1) ? smp_online_cpus : 1;
     w3d_init_assets();
     int custom_loaded = 0, dm_mode = 0, arena_dim = 48;
     uint8_t peer_ip[4] = {10, 0, 2, 2};
@@ -1720,6 +2004,7 @@ w3d_dirty = 1;
 }
 }
 if (w3d_dirty) {
+w3d_rebuild_hd_textures();
 unsigned int* orig_fb = framebuffer; unsigned int orig_pitch = framebuffer_pitch;
 framebuffer = w3d_backbuf; framebuffer_pitch = W3D_VIEW_W * 4;
 int dirX = w3d_cos_lut[angle], dirY = w3d_sin_lut[angle];
@@ -1727,58 +2012,19 @@ int planeX = (-dirY * 680) / 1024, planeY = (dirX * 680) / 1024;
 const uint64_t ceil_col64 = ((uint64_t)0x0012141C << 32) | 0x0012141CULL;
 const uint64_t floor_col64 = ((uint64_t)0x002A2A30 << 32) | 0x002A2A30ULL;
 int cur_rays = w3d_res_rays[w3d_res_idx], cur_strip = w3d_res_strip[w3d_res_idx], max_steps = w3d_qual_steps[w3d_qual_idx], use_fog = (w3d_qual_idx >= 3);
-for (int r = 0; r < cur_rays; r++) {
-int cameraX = ((2 * r * 1024) / cur_rays) - 1024;
-int rayDirX = dirX + (planeX * cameraX) / 1024, rayDirY = dirY + (planeY * cameraX) / 1024;
-if (rayDirX == 0) rayDirX = 1;
-if (rayDirY == 0) rayDirY = 1;
-int mapX = px >> 8, mapY = py >> 8;
-int deltaDistX = 262144 / (rayDirX < 0 ? -rayDirX : rayDirX);
-int deltaDistY = 262144 / (rayDirY < 0 ? -rayDirY : rayDirY);
-int stepX = (rayDirX < 0) ? -1 : 1;
-int sideDistX = (rayDirX < 0) ? (((px - (mapX << 8)) * deltaDistX) >> 8) : (((((mapX + 1) << 8) - px) * deltaDistX) >> 8);
-int stepY = (rayDirY < 0) ? -1 : 1;
-int sideDistY = (rayDirY < 0) ? (((py - (mapY << 8)) * deltaDistY) >> 8) : (((((mapY + 1) << 8) - py) * deltaDistY) >> 8);
-int hit = 0, side = 0;
-for (int steps = 0; steps < max_steps && !hit; steps++) {
-if (sideDistX < sideDistY) { sideDistX += deltaDistX; mapX += stepX; side = 0; }
-else { sideDistY += deltaDistY; mapY += stepY; side = 1; }
-if (mapX < 0 || mapX >= w3d_cur_w || mapY < 0 || mapY >= w3d_cur_h) hit = 1;
-else if (w3d_map[mapX][mapY] > 0) {
-unsigned char cell_h = w3d_map[mapX][mapY];
-if (cell_h == 3 && w3d_door_open[mapX][mapY] > 0) {
-int d_dist = (side == 0) ? (sideDistX - deltaDistX) : (sideDistY - deltaDistY);
-int d_wx = (side == 0) ? (py + (d_dist * rayDirY) / 1024) : (px + (d_dist * rayDirX) / 1024);
-int d_off = d_wx & 255;
-if ((side == 0 && rayDirX > 0) || (side == 1 && rayDirY < 0)) d_off = 255 - d_off;
-if (d_off >= w3d_door_open[mapX][mapY]) hit = 3;
-} else if (!(cell_h >= 12 && cell_h <= 16)) hit = cell_h;
-}
-}
-int perpWallDist = (side == 0) ? (sideDistX - deltaDistX) : (sideDistY - deltaDistY);
-if (perpWallDist < 32) perpWallDist = 32;
-w3d_zbuf[r] = perpWallDist;
-int lineHeight = (W3D_VIEW_H * 256) / perpWallDist;
-int drawStart = (W3D_VIEW_H - lineHeight) >> 1, drawEnd = drawStart + lineHeight;
-if (drawStart < 0) drawStart = 0;
-if (drawEnd > W3D_VIEW_H) drawEnd = W3D_VIEW_H;
-int wallX = (side == 0) ? (py + (perpWallDist * rayDirY) / 1024) : (px + (perpWallDist * rayDirX) / 1024);
-int w_off = wallX & 255;
-if ((side == 0 && rayDirX > 0) || (side == 1 && rayDirY < 0)) w_off = 255 - w_off;
-if (hit == 3 && mapX >= 0 && mapX < w3d_cur_w && mapY >= 0 && mapY < w3d_cur_h) w_off -= w3d_door_open[mapX][mapY];
-if (w_off < 0) w_off = 0;
-int texX = w_off >> 3;
-int tex_id = (hit >= 17 && hit <= 20) ? (hit - 4) : ((hit >= 1 && hit <= 12) ? hit : 1);
-const unsigned int* tex_col = (side == 1) ? w3d_wall_tex_dark[tex_id][texX] : w3d_wall_tex[tex_id][texX];
-int full_h = lineHeight > 0 ? lineHeight : 1;
-int tex_step = (32 << 16) / full_h, tex_pos = (drawStart - ((W3D_VIEW_H - full_h) >> 1)) * tex_step;
-unsigned int* fb_p = w3d_backbuf + (r * cur_strip);
-int y = 0;
-int pairs = cur_strip >> 1;
-for (; y < drawStart; y++) { uint64_t* f64 = (uint64_t*)fb_p; for (int pr = 0; pr < pairs; pr++) f64[pr] = ceil_col64; fb_p += view_pitch32; }
-for (; y < drawEnd; y++) { unsigned int col = tex_col[(tex_pos >> 16) & 31]; tex_pos += tex_step; if (use_fog && perpWallDist > 3400) col = (col >> 1) & 0x007F7F7F; uint64_t c64 = ((uint64_t)col << 32) | col; uint64_t* f64 = (uint64_t*)fb_p; for (int pr = 0; pr < pairs; pr++) f64[pr] = c64; fb_p += view_pitch32; }
-for (; y < W3D_VIEW_H; y++) { uint64_t* f64 = (uint64_t*)fb_p; for (int pr = 0; pr < pairs; pr++) f64[pr] = floor_col64; fb_p += view_pitch32; }
-}
+int is_2048 = (w3d_res_idx == 5) ? 1 : 0;
+int active_vh = is_2048 ? 653 : W3D_VIEW_H;
+int use_threads = w3d_mt_enabled ? w3d_mt_threads : 1;
+
+uint32_t tsc_lo0, tsc_hi0, tsc_lo1, tsc_hi1;
+__asm__ volatile ("rdtsc" : "=a"(tsc_lo0), "=d"(tsc_hi0));
+
+W3DRayJobArgs rargs = { px, py, dirX, dirY, planeX, planeY, cur_rays, cur_strip, max_steps, use_fog, is_2048, active_vh };
+smp_parallel_for(cur_rays, use_threads, w3d_raycast_worker, &rargs);
+
+__asm__ volatile ("rdtsc" : "=a"(tsc_lo1), "=d"(tsc_hi1));
+uint32_t frame_kcycles = (tsc_lo1 - tsc_lo0) >> 10;
+
 int scnt = 0;
 for (int i = 0; i < W3D_MAX_ENT; i++) {
 if (!w3d_ents[i].active || !w3d_ents[i].alive) continue;
@@ -1829,29 +2075,35 @@ if (spr_scale[idx] > 1) spriteHeight = (spriteHeight * 5) / 2;
 int full_w = spriteHeight > 0 ? spriteHeight : 1, full_h = full_w;
 int base_x = spriteScreenX - (full_w >> 1), base_y = ((W3D_VIEW_H - full_h) >> 1) + ((spr_y_shift[idx] * full_h) >> 7);
 int ei = spr_ent_ref[idx], tid = spr_tex_id[idx];
-if (ei != -1 && (tid <= 2 || tid == 6) && base_x <= 512 && base_x + full_w >= 512 && transformY < w3d_zbuf[cur_rays / 2]) {
+if (ei != -1 && (tid <= 2 || tid == 6) && base_x <= 512 && base_x + full_w >= 512 && transformY < w3d_zbuf[cur_rays >> 1]) {
 target_ent_idx = ei; target_dist_m = (transformY / 128) < 1 ? 1 : (transformY / 128);
 }
-int c_start = (base_x + (w3d_spr_x0[tid] * full_w) / 32) & ~(cur_strip - 1);
-int c_end = base_x + ((w3d_spr_x1[tid] + 1) * full_w) / 32;
+int T_spr = w3d_tex_sizes[w3d_tex_idx];
+int c_start = (base_x + (w3d_hd_x0[tid] * full_w) / T_spr) & ~(cur_strip - 1);
+int c_end = base_x + ((w3d_hd_x1[tid] + 1) * full_w) / T_spr;
 if (c_start < 0) c_start = 0;
 if (c_end > W3D_VIEW_W) c_end = W3D_VIEW_W;
-int drawStartY = base_y + (w3d_spr_y0[tid] * full_h) / 32, drawEndY = base_y + ((w3d_spr_y1[tid] + 1) * full_h) / 32;
+int drawStartY = base_y + (w3d_hd_y0[tid] * full_h) / T_spr, drawEndY = base_y + ((w3d_hd_y1[tid] + 1) * full_h) / T_spr;
 if (drawStartY < 0) drawStartY = 0;
-if (drawEndY > W3D_VIEW_H) drawEndY = W3D_VIEW_H;
+if (drawEndY > active_vh) drawEndY = active_vh;
 if (c_start >= c_end || drawStartY >= drawEndY) continue;
-int spr_tex_step = (32 << 16) / full_h, is_hurt = (ei != -1 && w3d_ents[ei].hurt_timer > 0), spairs = cur_strip >> 1;
+int spr_tex_step = (T_spr << 16) / full_h, is_hurt = (ei != -1 && w3d_ents[ei].hurt_timer > 0), spairs = cur_strip >> 1;
 for (int stripe = c_start; stripe < c_end; stripe += cur_strip) {
-int ray_idx = stripe / cur_strip;
+int ray_idx = is_2048 ? (stripe << 1) : (stripe / cur_strip);
 if (ray_idx < 0 || ray_idx >= cur_rays || transformY >= w3d_zbuf[ray_idx]) continue;
-int texX = ((stripe - base_x) * 32) / full_w;
-if (texX < 0 || texX >= 32) continue;
-const unsigned int* scol = w3d_spr_tex[tid][texX];
+int texX = ((stripe - base_x) * T_spr) / full_w;
+if (texX < 0 || texX >= T_spr) continue;
+const unsigned int* scol = w3d_spr_hd[tid][texX];
 int stex_pos = (drawStartY - base_y) * spr_tex_step;
 unsigned int* fb_p = w3d_backbuf + (unsigned int)drawStartY * view_pitch32 + stripe;
 for (int y = drawStartY; y < drawEndY; y++) {
-unsigned int pix = scol[(stex_pos >> 16) & 31]; stex_pos += spr_tex_step;
-if (pix != 0) { if (is_hurt) pix = 0x00FF2222; uint64_t p64 = ((uint64_t)pix << 32) | pix; uint64_t* f64 = (uint64_t*)fb_p; for (int pr = 0; pr < spairs; pr++) f64[pr] = p64; }
+int sy_idx = (stex_pos >> 16); if (sy_idx < 0) sy_idx = 0; if (sy_idx >= T_spr) sy_idx = T_spr - 1;
+unsigned int pix = scol[sy_idx]; stex_pos += spr_tex_step;
+if (pix != 0) {
+    if (is_hurt) pix = 0x00FF2222;
+    if (spairs == 0) { *fb_p = pix; }
+    else { uint64_t p64 = ((uint64_t)pix << 32) | pix; uint64_t* f64 = (uint64_t*)fb_p; for (int pr = 0; pr < spairs; pr++) f64[pr] = p64; }
+}
 fb_p += view_pitch32;
 }
 }
@@ -1866,6 +2118,24 @@ else if (cur_weapon == 3) { tex2d_rect(488, wy - 10, 22, 70, 0x002C323C); tex2d_
 else if (cur_weapon == 4) { tex2d_rect(486, wy - 14, 52, 74, 0x00283855); tex2d_rect(504, wy - 6, 16, 48, 0x0000FFFF); tex2d_rect(482, wy + 55, 60, 67, 0x00182030); }
 else if (cur_weapon == 5) { tex2d_rect(480, wy - 20, 64, 80, 0x00334422); tex2d_rect(496, wy - 26, 32, 24, 0x00CC2200); tex2d_rect(476, wy + 55, 72, 67, 0x00222818); }
 else { tex2d_rect(484, wy - 24, 56, 84, 0x00201438); tex2d_rect(506, wy - 28, 12, 76, 0x00FF00FF); tex2d_rect(509, wy - 28, 6, 76, 0x00FFFFFF); tex2d_rect(480, wy + 55, 64, 67, 0x00382255); }
+
+{
+    tex2d_rect(640, 8, 374, 38, 0x000A1220);
+    tex2d_rect(640, 8, 374, 2, w3d_mt_enabled ? 0x0000FF88 : 0x00FF5555);
+    char b_ut[8], b_on[8], b_kc[12];
+    w3d_num_str(w3d_mt_enabled ? w3d_mt_threads : 1, b_ut);
+    w3d_num_str(smp_online_cpus, b_on);
+    w3d_num_str((int)frame_kcycles, b_kc);
+    draw_string(648, 14, w3d_mt_enabled ? "SMP [O]:" : "1-WATEK [O]:", w3d_mt_enabled ? 0x0000FF88 : 0x00FF6666);
+    draw_string(746, 14, b_ut, 0x00FFFF00);
+    draw_string(766, 14, "/", 0x00888888);
+    draw_string(776, 14, b_on, 0x0000FFFF);
+    draw_string(806, 14, is_2048 ? "2048x653" : (w3d_res_idx == 4 ? "1024x672" : "STD-HD"), is_2048 ? 0x00FF00FF : (w3d_res_idx == 4 ? 0x0000FFFF : 0x00CCCCCC));
+    draw_string(648, 30, "CZAS KLATKI (kCyc):", 0x00AAAAAA);
+    draw_string(805, 30, b_kc, 0x0000FF00);
+    draw_string(885, 30, "[O]=Opcje", 0x00FFFF00);
+}
+
 if (w3d_f3_debug) {
 tex2d_rect(10, 10, 310, 126, 0x000A1220); tex2d_rect(10, 10, 310, 2, 0x0000FFFF);
 draw_string(18, 16, "LOTOS WOLF3D DEBUG [F3]", 0x00FFFF00);

@@ -34,6 +34,7 @@ void chess_ultimate(void);
 void lotos_shell(void);
 
 #include "wolf3d.h"
+#include "vcb.h"
 #include "backroom_explorer.h"
 #include "wolf3d_retro.h"
 #include "lotos_minecraft.h"
@@ -4904,6 +4905,16 @@ MenuItem games_menu[] = {
 show_menu_box(22, 16, 84, 20, "LOTOS GAME CENTER - NOWE GRY", games_menu, 9, 0x00120C24, 0x006600AA);
 sh_render_screen(1);
 }
+
+void cmd_upnp(void)
+{
+    sh_println("Wysylanie zadania NAT-PMP / UPnP IGD do routera (UDP 7777)...");
+    net_auto_port_forward(7777);
+    sh_println(net_upnp_status);
+}
+
+void cmd_vcb(void) { vcb_game(); }
+
 #include "help_menu.h"
 
 // ================= LASM: KOMPILATOR LOTOS ASSEMBLY DO KODU MASZYNOWEGO X86 =================

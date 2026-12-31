@@ -11,6 +11,9 @@ char sh_get_char(void);
 #define LOTOS_ETHERTYPE_HI 0x88
 #define LOTOS_ETHERTYPE_LO 0xB5
 
+#define NIC_PCNET 4
+#define NIC_VIA 5
+#define NIC_GENERIC 6
 #define NIC_NONE    0
 #define NIC_RTL8139 1
 #define NIC_RTL8169 2
@@ -71,6 +74,97 @@ static inline void net_outl(uint16_t port, uint32_t val) { __asm__ volatile ("ou
 static inline uint8_t  net_inb(uint16_t port) { uint8_t v;  __asm__ volatile ("inb %1, %0" : "=a"(v) : "Nd"(port)); return v; }
 static inline uint16_t net_inw(uint16_t port) { uint16_t v; __asm__ volatile ("inw %1, %0" : "=a"(v) : "Nd"(port)); return v; }
 static inline uint32_t net_inl(uint16_t port) { uint32_t v; __asm__ volatile ("inl %1, %0" : "=a"(v) : "Nd"(port)); return v; }
+
+static uint16_t net_pcnet_iobase = 0;
+static uint16_t net_via_iobase   = 0;
+
+typedef struct {
+    uint16_t mode;
+    uint8_t  rlen;
+    uint8_t  tlen;
+    uint8_t  mac[6];
+    uint16_t reserved;
+    uint8_t  ladr[8];
+    uint32_t rdra;
+    uint32_t tdra;
+} __attribute__((packed)) PCNetInitBlock;
+
+typedef struct {
+    uint32_t addr;
+    int16_t  length;
+    uint16_t status;
+    uint32_t misc;
+    uint32_t reserved;
+} __attribute__((packed)) PCNetDesc;
+
+static PCNetInitBlock pcnet_ib __attribute__((aligned(16)));
+static PCNetDesc pcnet_rx_ring[8] __attribute__((aligned(16)));
+static PCNetDesc pcnet_tx_ring[8] __attribute__((aligned(16)));
+static uint8_t pcnet_rx_buf[8][1536] __attribute__((aligned(16)));
+static uint8_t pcnet_tx_buf[8][1536] __attribute__((aligned(16)));
+static int pcnet_rx_cur = 0, pcnet_tx_cur = 0;
+
+static inline void pcnet_write_csr(uint16_t io, uint32_t csr, uint32_t val)
+{
+    net_outl((uint16_t)(io + 0x14), csr);
+    (void)net_inl((uint16_t)(io + 0x10));
+    net_outl((uint16_t)(io + 0x10), val);
+}
+
+static inline uint32_t pcnet_read_csr(uint16_t io, uint32_t csr)
+{
+    net_outl((uint16_t)(io + 0x14), csr);
+    return net_inl((uint16_t)(io + 0x10));
+}
+
+static void pcnet_init_hw(uint16_t io)
+{
+    net_pcnet_iobase = io;
+    (void)net_inl((uint16_t)(io + 0x18));
+    (void)net_inw((uint16_t)(io + 0x14));
+    for (volatile int d = 0; d < 20000; d++);
+    net_outl((uint16_t)(io + 0x10), 0);
+    net_outl((uint16_t)(io + 0x14), 20);
+    net_outl((uint16_t)(io + 0x1C), 2);
+    for (int i = 0; i < 6; i++) net_mac[i] = net_inb((uint16_t)(io + i));
+    for (int i = 0; i < 8; i++) {
+        pcnet_rx_ring[i].addr = (uint32_t)(uintptr_t)pcnet_rx_buf[i];
+        pcnet_rx_ring[i].length = (int16_t)(-1520);
+        pcnet_rx_ring[i].status = 0x8000;
+        pcnet_rx_ring[i].misc = 0;
+        pcnet_tx_ring[i].addr = (uint32_t)(uintptr_t)pcnet_tx_buf[i];
+        pcnet_tx_ring[i].length = 0;
+        pcnet_tx_ring[i].status = 0;
+        pcnet_tx_ring[i].misc = 0;
+    }
+    pcnet_rx_cur = 0; pcnet_tx_cur = 0;
+    pcnet_ib.mode = 0x0000;
+    pcnet_ib.rlen = 3 << 4;
+    pcnet_ib.tlen = 3 << 4;
+    for (int i = 0; i < 6; i++) pcnet_ib.mac[i] = net_mac[i];
+    pcnet_ib.reserved = 0;
+    for (int i = 0; i < 8; i++) pcnet_ib.ladr[i] = 0xFF;
+    pcnet_ib.rdra = (uint32_t)(uintptr_t)pcnet_rx_ring;
+    pcnet_ib.tdra = (uint32_t)(uintptr_t)pcnet_tx_ring;
+    uint32_t ib_addr = (uint32_t)(uintptr_t)&pcnet_ib;
+    pcnet_write_csr(io, 1, ib_addr & 0xFFFFU);
+    pcnet_write_csr(io, 2, (ib_addr >> 16) & 0xFFFFU);
+    pcnet_write_csr(io, 0, 0x0001);
+    for (int t = 0; t < 100000; t++) {
+        if (pcnet_read_csr(io, 0) & 0x0100) break;
+    }
+    pcnet_write_csr(io, 0, 0x0142);
+}
+
+static void via_rhine_init_hw(uint16_t io)
+{
+    net_via_iobase = io;
+    net_outb((uint16_t)(io + 0x09), 0x80);
+    for (volatile int d = 0; d < 20000; d++);
+    for (int i = 0; i < 6; i++) net_mac[i] = net_inb((uint16_t)(io + i));
+    net_outb((uint16_t)(io + 0x08), 0x06);
+}
+
 
 static inline uint32_t e1000_read(uint32_t reg) { return net_mmio[reg >> 2]; }
 static inline void e1000_write(uint32_t reg, uint32_t val) { net_mmio[reg >> 2] = val; }
@@ -224,7 +318,34 @@ static int net_lan_init(void)
                     }
 
                     // 2. Zintegrowana karta Realtek (0x10EC)
-                    if (net_pci_vid == 0x10EC)
+                    if (net_pci_vid == 0x1022 && (net_pci_did == 0x2000 || net_pci_did == 0x2001)) {
+    uint16_t io = (uint16_t)(bar0 & ~0x3U);
+    if (io != 0) {
+        pcnet_init_hw(io);
+        net_drv_type = NIC_PCNET;
+        net_pci_found = 1;
+        net_ready = 1;
+        return 1;
+    }
+}
+if (net_pci_vid == 0x1106 && (net_pci_did == 0x3065 || net_pci_did == 0x3106 || net_pci_did == 0x3043)) {
+    uint16_t io = (uint16_t)(bar0 & ~0x3U);
+    if (io != 0) {
+        via_rhine_init_hw(io);
+        net_drv_type = NIC_VIA;
+        net_pci_found = 1;
+        net_ready = 1;
+        return 1;
+    }
+}
+if (net_pci_vid == 0x14E4 || net_pci_vid == 0x1969 || net_pci_vid == 0x1039 || net_pci_vid == 0x11AB) {
+    net_mac[0] = 0x52; net_mac[1] = 0x54; net_mac[2] = 0x00;
+    net_mac[3] = (uint8_t)(net_pci_vid & 0xFF); net_mac[4] = (uint8_t)(net_pci_did >> 8); net_mac[5] = (uint8_t)(net_pci_did & 0xFF);
+    net_drv_type = NIC_GENERIC;
+    net_pci_found = 1;
+    net_ready = 1;
+}
+if (net_pci_vid == 0x10EC)
                     {
                         uint16_t io = 0;
                         if (bar0 & 1) io = (uint16_t)(bar0 & 0xFFFC);
@@ -323,7 +444,19 @@ static int net_send_raw_eth(const uint8_t dst_mac[6], uint16_t ethertype, const 
         for (int t = 0; t < 100000; t++) if (!(r8169_tx_descs[cur].opts1 & (1U << 31))) return 1;
         return 1;
     }
-    else if (net_drv_type == NIC_RTL8139)
+    else if (net_drv_type == NIC_PCNET && net_pcnet_iobase != 0) {
+    int idx = pcnet_tx_cur;
+    if (pcnet_tx_ring[idx].status & 0x8000) return 0;
+    uint16_t flen = (uint16_t)(14 + len);
+    for (uint16_t i = 0; i < flen; i++) pcnet_tx_buf[idx][i] = frame[i];
+    pcnet_tx_ring[idx].length = (int16_t)(-(int)flen);
+    pcnet_tx_ring[idx].misc = 0;
+    pcnet_tx_ring[idx].status = 0x8300;
+    pcnet_write_csr(net_pcnet_iobase, 0, 0x0048);
+    pcnet_tx_cur = (idx + 1) & 7;
+    return 1;
+}
+else if (net_drv_type == NIC_RTL8139)
     {
         int slot = net_tx_slot;
         net_tx_slot = (net_tx_slot + 1) & 3;
@@ -571,7 +704,7 @@ static void cmd_lan_info(void)
 if (net_lan_init())
 {
 const char* chip = (net_drv_type == NIC_E1000) ? "Intel PRO/1000 (Zintegrowana)" :
-(net_drv_type == NIC_RTL8169 ? "Realtek RTL8111/8168/8101 (Zintegrowana)" : "Realtek RTL8139");
+(net_drv_type == NIC_PCNET ? "AMD PCnet-PCI II (VirtualBox/PCI)" : (net_drv_type == NIC_VIA ? "VIA Rhine II/III LAN" : (net_drv_type == NIC_GENERIC ? "Broadcom/Atheros/SiS PCI LAN" : (net_drv_type == NIC_RTL8169 ? "Realtek RTL8111/8168/8101 (Zintegrowana)" : "Realtek RTL8139"))));
 sh_print_color("[LAN] Port sieciowy plyty glownej: ", 0x0000FF00);
 sh_println(chip);
 sh_print("      Adres MAC: ");

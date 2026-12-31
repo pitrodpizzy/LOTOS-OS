@@ -843,7 +843,7 @@ mc_world[mc_hit_bx][mc_hit_by][mc_hit_bz] = 0;
 if (survival_mode && inv_cnt[dug] < 99) inv_cnt[dug]++;
 if (mp_mode > 0) {
 MCNetPkt bpkt = {{'M','C','M','P'}, 2, (int16_t)px,(int16_t)py,(int16_t)pz, (int16_t)yaw, (uint8_t)mc_hit_bx,(uint8_t)mc_hit_by,(uint8_t)mc_hit_bz,0, {0}};
-mc_net_send(peer_ip, peer_port, &bpkt);
+mc_net_send(peer_ip, peer_port, &bpkt); mc_net_send(peer_ip, peer_port, &bpkt);
 }
 dirty = 1; hud_dirty = 1;
 }
@@ -861,7 +861,7 @@ mc_world[mc_place_bx][mc_place_by][mc_place_bz] = 0;
 if (survival_mode) inv_cnt[btype]--;
 if (mp_mode > 0) {
 MCNetPkt bpkt = {{'M','C','M','P'}, 2, (int16_t)px,(int16_t)py,(int16_t)pz, (int16_t)yaw, (uint8_t)mc_place_bx,(uint8_t)mc_place_by,(uint8_t)mc_place_bz,(uint8_t)btype, {0}};
-mc_net_send(peer_ip, peer_port, &bpkt);
+mc_net_send(peer_ip, peer_port, &bpkt); mc_net_send(peer_ip, peer_port, &bpkt);
 }
 dirty = 1; hud_dirty = 1;
 }

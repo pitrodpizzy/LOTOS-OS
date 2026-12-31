@@ -1322,6 +1322,41 @@ typedef struct {
 } __attribute__((packed)) BRSaveState;
 
 static BRSaveState br_state;
+
+typedef struct {
+    int active;
+    int type; // 3=Ognisko, 26=Stol, 27=Garnek, 29=Namiot, 9=Blok Barykady
+    int32_t gx, gy;
+} BRPlacedObj;
+
+#define BR_MAX_PLACED 128
+static BRPlacedObj br_placed[BR_MAX_PLACED];
+
+static void br_register_placed(int type, int32_t gx, int32_t gy)
+{
+    for (int i = 0; i < BR_MAX_PLACED; i++) {
+        if (br_placed[i].active && br_placed[i].gx == gx && br_placed[i].gy == gy) {
+            br_placed[i].type = type;
+            return;
+        }
+    }
+    for (int i = 0; i < BR_MAX_PLACED; i++) {
+        if (!br_placed[i].active) {
+            br_placed[i] = (BRPlacedObj){1, type, gx, gy};
+            return;
+        }
+    }
+}
+
+static void br_remove_placed(int32_t gx, int32_t gy)
+{
+    for (int i = 0; i < BR_MAX_PLACED; i++) {
+        if (br_placed[i].active && br_placed[i].gx == gx && br_placed[i].gy == gy) {
+            br_placed[i].active = 0;
+        }
+    }
+}
+
 static int br_last_chunk_x = -999, br_last_chunk_y = -999;
 
 static unsigned int br_hash2d(int gx, int gy, uint32_t seed, int lvl)
@@ -1502,6 +1537,32 @@ static void br_sync_infinite_window(int max_render_steps, int dm_mode, int* out_
                 if (!br_ents[i].active || !br_ents[i].alive) {
                     br_ents[i] = (BREntity){1, 1, stp, slx * 256 + 128, sly * 256 + 128, 1, 1, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0};
                     break;
+                }
+            }
+        }
+    }
+
+
+    // Przywrocenie postawionych struktur i blokow barykad w oknie 64x64
+    for (int pi = 0; pi < BR_MAX_PLACED; pi++) {
+        if (!br_placed[pi].active) continue;
+        int lx = (int)(br_placed[pi].gx - br_win_ox);
+        int ly = (int)(br_placed[pi].gy - br_win_oy);
+        if (lx < 1 || lx >= 63 || ly < 1 || ly >= 63) continue;
+        if (br_placed[pi].type == 9) {
+            br_map[lx][ly] = 9;
+        } else {
+            int found = 0;
+            for (int ei = 2; ei < BR_MAX_ENT; ei++) {
+                if (br_ents[ei].active && br_ents[ei].alive && br_ents[ei].type == br_placed[pi].type &&
+                    (br_ents[ei].x >> 8) == lx && (br_ents[ei].y >> 8) == ly) { found = 1; break; }
+            }
+            if (!found) {
+                for (int ei = 2; ei < BR_MAX_ENT; ei++) {
+                    if (!br_ents[ei].active || !br_ents[ei].alive) {
+                        br_ents[ei] = (BREntity){1, 1, br_placed[pi].type, lx * 256 + 128, ly * 256 + 128, 200, 200, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                        break;
+                    }
                 }
             }
         }
@@ -2038,7 +2099,7 @@ void backroom_explorer_game(void)
                         uint8_t epkt[1027];
                         for (int b = 0; b < 1027; b++) epkt[b] = 0;
                         epkt[0] = 4; epkt[1] = (uint8_t)br_cur_w; epkt[2] = (uint8_t)br_cur_h;
-                        for (int ei = 1; ei < BR_MAX_ENT; ei++) {
+                        for (int ei = 1; ei < 64 && ei < BR_MAX_ENT; ei++) {
                             int off = 3 + ei * 8;
                             epkt[off + 0] = (uint8_t)(br_ents[ei].active ? 1 : 0);
                             epkt[off + 1] = (uint8_t)(br_ents[ei].alive ? 1 : 0);
@@ -2076,7 +2137,7 @@ void backroom_explorer_game(void)
                             for (int b = 0; b < 1024; b++) mflat[p * 1024 + b] = mraw[3 + b];
                             got_parts |= (1 << p);
                         } else if (mlen >= 1027 && met == 0x88B7 && mraw[0] == 4) {
-                            for (int ei = 1; ei < BR_MAX_ENT; ei++) {
+                            for (int ei = 1; ei < 64 && ei < BR_MAX_ENT; ei++) {
                                 int off = 3 + ei * 8;
                                 int act_e = mraw[off + 0];
                                 int alv_e = mraw[off + 1];
@@ -2198,6 +2259,10 @@ for (int si = 1; si < BR_MAX_ENT; si++) {
 if (!br_ents[si].active || !br_ents[si].alive) continue;
 int et = br_ents[si].type;
 if (et == 3 || et == 26 || et == 27 || et == 29 || et == 30) {
+                        msg = (et == 26) ? "STOL RZEMIESLNICZY: Nacisnij [F] aby otworzyc menu craftingu!" :
+                              ((et == 3) ? "OGNISKO: Nacisnij [F] aby piec mieso | [G] Zabierz" :
+                              ((et == 27) ? "GARNEK: Nacisnij [F] aby gotowac | [G] Zabierz" :
+                              ((et == 29) ? "NAMIOT: Nacisnij [F] aby przespac noc | [G] Zloz" : "BARYKADA")));
 int sdx = px - br_ents[si].x; if (sdx < 0) sdx = -sdx;
 int sdy = py - br_ents[si].y; if (sdy < 0) sdy = -sdy;
 if (sdx < 420 && sdy < 420) {
@@ -2347,18 +2412,37 @@ break;
                 if (--br_inv_cnt[active_slot] <= 0) br_inv_type[active_slot] = 0;
                         } else if ((held_id == 3 || held_id == 17 || held_id == 18 || held_id == 26 || held_id == 27) && br_inv_cnt[active_slot] > 0) {
                 shoot_req = 0; br_dirty = 1;
-                int place_x = px + ((br_cos_lut[angle] * 240) >> 10);
-                int place_y = py + ((br_sin_lut[angle] * 240) >> 10);
-                int plx = place_x >> 8, ply = place_y >> 8;
-                if (plx < 1 || plx >= 63 || ply < 1 || ply >= 63 || br_map[plx][ply] != 0) { place_x = px; place_y = py; }
-                int ent_tp = (held_id == 17) ? 30 : ((held_id == 18) ? 29 : held_id);
-                for (int ei = 2; ei < BR_MAX_ENT; ei++) {
-                    if (!br_ents[ei].active || !br_ents[ei].alive) {
-                        br_ents[ei] = (BREntity){1, 1, ent_tp, place_x, place_y, 200, 200, 96, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                int drop_x = px + ((br_cos_lut[angle] * 256) >> 10);
+                int drop_y = py + ((br_sin_lut[angle] * 256) >> 10);
+                int dgx = drop_x >> 8, dgy = drop_y >> 8;
+                if (dgx < 1 || dgx >= 63 || dgy < 1 || dgy >= 63) { dgx = px >> 8; dgy = py >> 8; drop_x = px; drop_y = py; }
+
+                if (held_id == 17) {
+                    // Barykada stawiana jak blok sciany na siatce (jesli kratka wolna i nie stoisz w jej srodku)
+                    if (br_map[dgx][dgy] == 0 && !(dgx == (px >> 8) && dgy == (py >> 8))) {
+                        br_map[dgx][dgy] = 9;
+                        br_register_placed(9, br_win_ox + dgx, br_win_oy + dgy);
                         if (--br_inv_cnt[active_slot] <= 0) br_inv_type[active_slot] = 0;
-                        msg = (held_id == 3) ? "ROZPALONO OGNISKO! [F=Piecz mieso, G=Zabierz]" : ((held_id == 17) ? "POSTAWIONO BARYKADE! [G=Zabierz]" : ((held_id == 18) ? "ROZBITO NAMIOT! [F=Spij, G=Zloz]" : ((held_id == 26) ? "POSTAWIONO STOL RZEMIESLNICZY! [F=Uzyj, G=Zabierz]" : "POSTAWIONO GARNEK! [F=Gotuj, G=Zabierz]")));
-                        if (dm_mode > 0) { BRNetPkt spkt = {{'W','3','D','M'}, 7, (int16_t)(br_win_ox + (place_x >> 8)), (int16_t)(br_win_oy + (place_y >> 8)), (int16_t)ent_tp, 0, 0, 0, 0}; br_dm_send(peer_ip, peer_port, &spkt); }
-                        break;
+                        msg = "POSTAWIONO BLOK BARYKADY! [G = Rozbierz blok]";
+                        if (dm_mode > 0) { BRNetPkt spkt = {{'W','3','D','M'}, 9, (int16_t)(br_win_ox + dgx), (int16_t)(br_win_oy + dgy), 9, 0, 0, 0, 0}; br_dm_send(peer_ip, peer_port, &spkt); }
+                    } else {
+                        msg = "Nie mozna postawic bloku barykady w tym miejscu!";
+                    }
+                } else {
+                    // Struktury (Ognisko=3, Stol=26, Garnek=27, Namiot=29) wyrzucane jak zwykly przedmiot na ziemie!
+                    if (br_map[dgx][dgy] != 0) { dgx = px >> 8; dgy = py >> 8; drop_x = px; drop_y = py; }
+                    int ent_tp = (held_id == 18) ? 29 : held_id;
+                    for (int ei = 2; ei < BR_MAX_ENT; ei++) {
+                        if (!br_ents[ei].active || !br_ents[ei].alive) {
+                            br_ents[ei] = (BREntity){1, 1, ent_tp, dgx * 256 + 128, dgy * 256 + 128, 200, 200, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                            br_register_placed(ent_tp, br_win_ox + dgx, br_win_oy + dgy);
+                            if (--br_inv_cnt[active_slot] <= 0) br_inv_type[active_slot] = 0;
+                            msg = (ent_tp == 3) ? "WYRZUCONO OGNISKO! Podejdz [F] aby piec mieso!" :
+                                  ((ent_tp == 26) ? "POSTAWIONO STOL RZEMIESLNICZY! Podejdz [F]!" :
+                                  ((ent_tp == 29) ? "ROZBITO NAMIOT! Podejdz [F] aby spac!" : "POSTAWIONO GARNEK! Podejdz [F]!"));
+                            if (dm_mode > 0) { BRNetPkt spkt = {{'W','3','D','M'}, 7, (int16_t)(br_win_ox + dgx), (int16_t)(br_win_oy + dgy), (int16_t)ent_tp, 0, 0, 0, 0}; br_dm_send(peer_ip, peer_port, &spkt); }
+                            break;
+                        }
                     }
                 }
             } else if (held_id == 32 && br_inv_cnt[active_slot] > 0) { shoot_req = 0; hunger += 15; if (hunger > 100) hunger = 100; sanity -= 12; if (sanity < 0) sanity = 0; if (--br_inv_cnt[active_slot] <= 0) br_inv_type[active_slot] = 0; br_dirty = 1; msg = "ZJEDZONO SUROWE MIESO (+15 Glod, -12 Psych - upiecz na Ognisku!)"; } else if (held_id == 33 && br_inv_cnt[active_slot] > 0) { shoot_req = 0; hunger += 65; if (hunger > 100) hunger = 100; hp += 25; if (hp > 100) hp = 100; if (--br_inv_cnt[active_slot] <= 0) br_inv_type[active_slot] = 0; br_dirty = 1; msg = "ZJEDZONO PIECZONE MIESO (+65 Glod, +25 HP)!"; } else if (held_id == 28 && br_inv_cnt[active_slot] > 0) {
@@ -2641,11 +2725,18 @@ else if (rxp.pkt_type == 7) {
     if (lx >= 1 && lx < 63 && ly >= 1 && ly < 63) {
         for (int ei = 2; ei < BR_MAX_ENT; ei++) {
             if (!br_ents[ei].active || !br_ents[ei].alive) {
-                br_ents[ei] = (BREntity){1, 1, (int)rxp.angle, lx * 256 + 128, ly * 256 + 128, 200, 200, 96, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                br_register_placed((int)rxp.angle, (int32_t)rxp.x, (int32_t)rxp.y);
+                br_ents[ei] = (BREntity){1, 1, (int)rxp.angle, lx * 256 + 128, ly * 256 + 128, 200, 200, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0};
                 br_dirty = 1; break;
             }
         }
     }
+}
+else if (rxp.pkt_type == 9) {
+int lx = (int)rxp.x - (int)br_win_ox, ly = (int)rxp.y - (int)br_win_oy;
+if (rxp.angle == 9) { br_register_placed(9, (int32_t)rxp.x, (int32_t)rxp.y); if (lx >= 1 && lx < 63 && ly >= 1 && ly < 63) br_map[lx][ly] = 9; }
+else { br_remove_placed((int32_t)rxp.x, (int32_t)rxp.y); if (lx >= 1 && lx < 63 && ly >= 1 && ly < 63) br_map[lx][ly] = 0; }
+br_dirty = 1;
 }
 else if (rxp.pkt_type == 8) {
     br_mark_item_collected((int)rxp.x, (int)rxp.y);

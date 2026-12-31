@@ -52,4 +52,4 @@ echo "       LOTOS OS GOTOWY!"
 echo "=============================="
 echo ""
 
-qemu-system-i386 -cdrom lotos.iso
+qemu-system-i386 -smp 10 -m 256M -cdrom lotos.iso -netdev user,id=n0,hostfwd=udp::7777-:7777 -device rtl8139,netdev=n0

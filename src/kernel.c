@@ -1,3 +1,4 @@
+#include "smp_mt.h"
 #include "usb.h"
 #include "commands.h"
 void console_print(const char* text);

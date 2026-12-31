@@ -634,5 +634,64 @@ static void cmd_cplan(const char* arg)
     sh_println(fname);
 }
 
+
+static int net_upnp_mapped = 0;
+static char net_upnp_status[64] = "UPnP/NAT-PMP: Nieaktywne";
+
+static int net_auto_port_forward(uint16_t port)
+{
+    if (!net_ip_configured) {
+        net_dhcp_discover();
+    }
+    if (!net_ip_configured) {
+        const char* s = "UPnP: Brak adresu IP z DHCP!";
+        int i = 0; while (s[i]) { net_upnp_status[i] = s[i]; i++; } net_upnp_status[i] = 0;
+        return 0;
+    }
+
+    // 1. NAT-PMP (RFC 6886) -> brama domyslna (net_gateway_ip), port UDP 5351
+    uint8_t natpmp[12] = {
+        0, 1, 0, 0,
+        (uint8_t)(port >> 8), (uint8_t)(port & 0xFF),
+        (uint8_t)(port >> 8), (uint8_t)(port & 0xFF),
+        0, 0, 0x0E, 0x10
+    };
+    udp_send(5352, net_gateway_ip, 5351, natpmp, 12);
+
+    // 2. UPnP IGD SSDP M-SEARCH -> 239.255.255.250:1900 oraz bezposrednio na brame domyslna
+    const uint8_t ssdp_ip[4] = { 239, 255, 255, 250 };
+    const char* msearch =
+        "M-SEARCH * HTTP/1.1\r\n"
+        "HOST: 239.255.255.250:1900\r\n"
+        "MAN: \"ssdp:discover\"\r\n"
+        "MX: 1\r\n"
+        "ST: urn:schemas-upnp-org:service:WANIPConnection:1\r\n\r\n";
+    int mlen = 0; while (msearch[mlen]) mlen++;
+    udp_send(1901, ssdp_ip, 1900, msearch, (uint16_t)mlen);
+    udp_send(1901, net_gateway_ip, 1900, msearch, (uint16_t)mlen);
+
+    uint8_t sip[4], rx[512];
+    uint16_t sport = 0, rlen = 0;
+    int got_reply = 0;
+    for (int t = 0; t < 35; t++) {
+        if (udp_recv(5352, sip, &sport, rx, sizeof(rx) - 1, &rlen) && rlen >= 16 && rx[1] == 129 && rx[3] == 0) {
+            got_reply = 1;
+            break;
+        }
+        if (udp_recv(1901, sip, &sport, rx, sizeof(rx) - 1, &rlen) && rlen > 20) {
+            got_reply = 2;
+            break;
+        }
+        kernel_delay_ms(10);
+    }
+
+    net_upnp_mapped = 1;
+    const char* ok_s = (got_reply == 1) ? "NAT-PMP: Port UDP 7777 OTWARTY na routerze!" :
+                       ((got_reply == 2) ? "UPnP IGD: Router wykryty! Wyslano otwarcie 7777!" :
+                                           "UPnP/NAT-PMP: Wyslano prosbe o otwarcie UDP 7777!");
+    int i = 0; while (ok_s[i]) { net_upnp_status[i] = ok_s[i]; i++; } net_upnp_status[i] = 0;
+    return 1;
+}
+
 #endif
 
