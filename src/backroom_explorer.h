@@ -36,8 +36,8 @@ static int br_trig_ready = 0;
 
 static unsigned int br_wall_tex[17][32][32];
 static unsigned int br_wall_tex_dark[17][32][32];
-static unsigned int br_spr_tex[26][32][32];
-static int br_spr_x0[26], br_spr_x1[26], br_spr_y0[26], br_spr_y1[26];
+static unsigned int br_spr_tex[36][32][32];
+static int br_spr_x0[36], br_spr_x1[36], br_spr_y0[36], br_spr_y1[36];
 static int br_assets_ready = 0;
 
 static unsigned char br_map[BR_MAX_W][BR_MAX_H];
@@ -132,7 +132,7 @@ typedef struct {
     char chat_txt[48];
 } __attribute__((packed)) BRNetPkt;
 
-#define BR_MAX_ENT  64
+#define BR_MAX_ENT  256
 #define BR_MAX_PROJ 64
 static BREntity br_ents[BR_MAX_ENT];
 static BRProjectile br_projs[BR_MAX_PROJ];
@@ -192,7 +192,13 @@ static void br_init_assets(void)
             br_wall_tex[3][x][y] = dcol;
             unsigned int bcol = ((x % 4 == 0) && (y % 4 != 0)) ? 0x00B8A238 : 0x00C8B850;
             if (y >= 29) bcol = 0x005C4A24;
-            if (x >= 7 && x <= 24 && y >= 6 && y <= 13) bcol = (x == 7 || x == 24 || y == 6 || y == 13) ? 0x00FFFFFF : 0x00EE1111;
+            if (x >= 5 && x <= 26 && y >= 5 && y <= 14) {
+                bcol = (x == 5 || x == 26 || y == 5 || y == 14) ? 0x00FFFFFF : 0x00DD1111;
+                if (y >= 7 && y <= 12 && (x == 8 || ((y == 7 || y == 9 || y == 12) && x >= 8 && x <= 10))) bcol = 0x00FFFFFF;
+                if (y >= 7 && y <= 12 && ((x - 12 == y - 7 && x <= 15) || (15 - x == y - 7 && x >= 12))) bcol = 0x00FFFFFF;
+                if (y >= 7 && y <= 12 && (x == 18 || ((y == 7 || y == 12) && x >= 17 && x <= 19))) bcol = 0x00FFFFFF;
+                if (y >= 7 && y <= 12 && ((y == 7 && x >= 21 && x <= 24) || (x == 22 || x == 23))) bcol = 0x00FFFFFF;
+            }
             br_wall_tex[4][x][y] = bcol;
             unsigned int ecol = (x < 3 || x > 28 || y < 3 || y > 28) ? 0x00181818 : 0x00145522;
             if (x >= 10 && x <= 21 && y >= 10 && y <= 21) ecol = 0x0000FF44;
@@ -233,7 +239,7 @@ static void br_init_assets(void)
         }
     }
 
-    for (int id = 0; id < 26; id++)
+    for (int id = 0; id < 36; id++)
         for (int x = 0; x < 32; x++)
             for (int y = 0; y < 32; y++)
                 br_spr_tex[id][x][y] = 0;
@@ -279,7 +285,17 @@ static void br_init_assets(void)
                 br_spr_tex[6][x][y] = (y >= 16 && y <= 18) ? 0x002288FF : 0x00FFFFFF;
 int dx = x - 16, dy = y - 16, d2 = dx * dx + dy * dy;
 if (d2 <= 36) br_spr_tex[7][x][y] = (d2 <= 12) ? 0x00FFFFFF : 0x00FF6600;
-if (y >= 15 && y <= 30 && x >= 6 && x <= 25) br_spr_tex[8][x][y] = (y <= 17 || y >= 28 || x <= 8 || x >= 23) ? 0x00303844 : ((y == 22 || y == 23) ? 0x0022262E : ((x >= 14 && x <= 17 && y >= 20 && y <= 25) ? 0x00FFCC00 : 0x007A4B1E));
+for (int py = 12; py <= 29; py++) {
+    int cx = 24 - ((py - 12) * 16) / 17;
+    for (int dx = -2; dx <= 2; dx++) {
+        int px_i = cx + dx;
+        if (px_i >= 2 && px_i <= 29) {
+            unsigned int col = (dx == 0) ? 0x00D8E2EE : ((dx == -1 || dx == 1) ? 0x008A96A4 : 0x0048525E);
+            if (py <= 14 || py >= 27) col = 0x00586472;
+            br_spr_tex[8][px_i][py] = col;
+        }
+    }
+}
 if (y >= 16 && y <= 29 && x >= 7 && x <= 24) br_spr_tex[9][x][y] = (y == 16 || y == 29 || x == 7 || x == 24) ? 0x00222834 : ((y >= 20 && y <= 25 && x >= 10 && x <= 21) ? (((x + y) & 1) ? 0x00FF00FF : 0x0000FFFF) : 0x00485468);
 if (d2 <= 36) br_spr_tex[10][x][y] = (d2 <= 12) ? 0x00FFFFFF : 0x0000FFFF;
 if (y >= 11 && y <= 14 && x >= 13 && x <= 19) { br_spr_tex[11][x][y] = 0x00FFCC00; br_spr_tex[12][x][y] = 0x00CCCCCC; br_spr_tex[13][x][y] = 0x0000FFFF; }
@@ -331,7 +347,7 @@ else if (d2 <= 115) br_spr_tex[14 + p][x][y] = ((x + y) & 1) ? p_inner[p] : p_ou
 else if ((x + y) % 3 != 0) br_spr_tex[14 + p][x][y] = p_outer[p];
 }
 }
-for (int id = 0; id < 26; id++) {
+for (int id = 0; id < 36; id++) {
     for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) {
         // 22: Bandaz medyczny
         if (y >= 17 && y <= 28 && x >= 9 && x <= 22) br_spr_tex[22][x][y] = (y == 20 || y == 25) ? 0x00CCCCCC : ((x >= 14 && x <= 17 && y >= 21 && y <= 24) ? 0x00EE1111 : 0x00FFFFFF);
@@ -345,6 +361,131 @@ for (int id = 0; id < 26; id++) {
         if ((y >= 14 && y <= 16 && x >= 14 && x <= 17) || (y >= 17 && y <= 29 && x >= 11 && x <= 20))
             br_spr_tex[25][x][y] = (y <= 16) ? 0x00CCCCCC : ((y <= 21) ? 0x00FFAA00 : 0x00181C24);
     }
+
+    // Nowe potwory Backrooms (4=Partygoer na Lvl 2+, 5=Shadow Hound na Lvl 3+) oraz ich klatki ataku (17, 18)
+    for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) {
+        br_spr_tex[4][x][y] = 0;
+        br_spr_tex[5][x][y] = 0;
+        br_spr_tex[17][x][y] = 0;
+        br_spr_tex[18][x][y] = 0;
+
+        // 4: Partygoer (zolty humanoid z czerwonym usmiechem i oczami)
+        if (y >= 2 && y <= 10 && x >= 11 && x <= 20) {
+            unsigned int yc = 0x00DDBB22;
+            if (y == 5 && (x == 13 || x == 18)) yc = 0x00CC1111;
+            if (y == 8 && x >= 13 && x <= 18) yc = 0x00CC1111;
+            br_spr_tex[4][x][y] = yc;
+        } else if (y >= 11 && y <= 23 && x >= 9 && x <= 22) {
+            br_spr_tex[4][x][y] = 0x00CCAA18;
+        } else if (y >= 24 && y <= 31 && ((x >= 10 && x <= 13) || (x >= 18 && x <= 21))) {
+            br_spr_tex[4][x][y] = 0x00AA8810;
+        }
+        if (y >= 12 && y <= 22 && (x == 7 || x == 24)) br_spr_tex[4][x][y] = 0x00CCAA18;
+
+        // 17: Partygoer Atak (uniesione ramiona i wielki czerwony usmiech)
+        if (y >= 2 && y <= 10 && x >= 10 && x <= 21) {
+            unsigned int yc = 0x00EECC28;
+            if (y == 5 && (x == 13 || x == 18)) yc = 0x00FF0000;
+            if (y >= 7 && y <= 9 && x >= 12 && x <= 19) yc = 0x00FF0000;
+            br_spr_tex[17][x][y] = yc;
+        } else if (y >= 11 && y <= 23 && x >= 8 && x <= 23) {
+            br_spr_tex[17][x][y] = 0x00CCAA18;
+        } else if (y >= 24 && y <= 31 && ((x >= 10 && x <= 13) || (x >= 18 && x <= 21))) {
+            br_spr_tex[17][x][y] = 0x00AA8810;
+        }
+        if (y >= 5 && y <= 15 && (x <= 6 || x >= 25)) br_spr_tex[17][x][y] = 0x00EECC28;
+
+        // 5: Shadow Hound (czworonozny ogar cienia)
+        if (y >= 15 && y <= 24 && x >= 6 && x <= 25) br_spr_tex[5][x][y] = 0x0014141C;
+        if (y >= 12 && y <= 18 && x >= 20 && x <= 28) br_spr_tex[5][x][y] = 0x001A1A24;
+        if (y == 14 && (x == 24 || x == 26)) br_spr_tex[5][x][y] = 0x00FF2222;
+        if (y >= 25 && y <= 31 && ((x >= 7 && x <= 10) || (x >= 21 && x <= 24))) br_spr_tex[5][x][y] = 0x000E0E14;
+
+        // 18: Shadow Hound Atak (skok z otwarta paszcza)
+        if (y >= 9 && y <= 21 && x >= 5 && x <= 27) br_spr_tex[18][x][y] = 0x00181822;
+        if (y == 11 && (x == 23 || x == 26)) br_spr_tex[18][x][y] = 0x00FFFF00;
+        if (y >= 14 && y <= 17 && x >= 23 && x <= 28) br_spr_tex[18][x][y] = 0x00EE1111;
+        if (y >= 22 && y <= 30 && ((x >= 6 && x <= 9) || (x >= 22 && x <= 25))) br_spr_tex[18][x][y] = 0x000E0E14;
+
+        // 13: Drut miedziany (zwoj drutu)
+        br_spr_tex[13][x][y] = 0;
+        int d_w = (x - 16) * (x - 16) + (y - 22) * (y - 22);
+        if (d_w >= 20 && d_w <= 64) br_spr_tex[13][x][y] = ((x + y) & 1) ? 0x00DD7733 : 0x00AA5522;
+
+        // 21: Kanister z olejem do lampy
+        br_spr_tex[21][x][y] = 0;
+        if (y >= 15 && y <= 29 && x >= 10 && x <= 21)
+            br_spr_tex[21][x][y] = (y == 15 || y == 29 || x == 10 || x == 21) ? 0x00333844 : ((y >= 20 && y <= 23) ? 0x00FFAA00 : 0x00222630);
+    }
+
+
+    for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) {
+        br_spr_tex[26][x][y] = 0; br_spr_tex[27][x][y] = 0; br_spr_tex[28][x][y] = 0;
+        br_spr_tex[29][x][y] = 0; br_spr_tex[30][x][y] = 0;
+
+        // 26: Stol Rzemieslniczy (brazowy blat + narzedzia)
+        if (y >= 16 && y <= 19 && x >= 4 && x <= 27) br_spr_tex[26][x][y] = 0x00A87438;
+        if (y >= 20 && y <= 31 && ((x >= 6 && x <= 9) || (x >= 22 && x <= 25))) br_spr_tex[26][x][y] = 0x006E4820;
+        if (y >= 13 && y <= 15 && x >= 9 && x <= 16) br_spr_tex[26][x][y] = 0x00CCCCCC;
+
+        // 27: Garnek do gotowania (czarny kociolek nad ogniem)
+        if (y >= 18 && y <= 27 && x >= 9 && x <= 22) br_spr_tex[27][x][y] = (y == 18) ? 0x00888899 : 0x0022262E;
+        if (y >= 28 && y <= 31 && x >= 10 && x <= 21) br_spr_tex[27][x][y] = ((x + y) & 1) ? 0x00FF5500 : 0x00FFFF00;
+
+        // 28: Cieply Posilek / Zupa (miska z para)
+        if (y >= 21 && y <= 28 && x >= 9 && x <= 22) br_spr_tex[28][x][y] = (y <= 23) ? 0x00FFAA22 : 0x00DDDDDD;
+        if ((x == 13 || x == 18) && y >= 14 && y <= 19 && ((x + y) & 1)) br_spr_tex[28][x][y] = 0x00FFFFFF;
+
+        // 29: Namiot (duzy zielono-zolty namiot ekspedycyjny)
+        int half = (y - 6) / 2;
+        if (y >= 6 && y <= 30 && x >= 16 - half && x <= 16 + half) {
+            br_spr_tex[29][x][y] = (y >= 18 && x >= 13 && x <= 19) ? 0x00101418 : (((x + y) & 1) ? 0x00228833 : 0x0033AA44);
+        }
+
+        // 30: Barykada (krzyzujace sie deski i metalowe wzmocnienia)
+        if (y >= 10 && y <= 31 && x >= 2 && x <= 29) {
+            if (y == 14 || y == 15 || y == 23 || y == 24 || x == 6 || x == 7 || x == 24 || x == 25)
+                br_spr_tex[30][x][y] = ((x + y) & 1) ? 0x00885522 : 0x006E4218;
+            if ((x == y || x + y == 31) && y >= 12 && y <= 28)
+                br_spr_tex[30][x][y] = 0x0078828E;
+        }
+    }
+
+
+    for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) {
+        br_spr_tex[32][x][y] = 0; br_spr_tex[33][x][y] = 0; br_spr_tex[34][x][y] = 0; br_spr_tex[35][x][y] = 0;
+        // 32: Surowe Mieso (czerwony stek z biala koscia)
+        if (y >= 18 && y <= 27 && x >= 8 && x <= 23)
+            br_spr_tex[32][x][y] = (x >= 19 && y >= 21 && y <= 24) ? 0x00FFFFFF : (((x + y) & 1) ? 0x00DD2233 : 0x00BB1828);
+        // 33: Pieczone Mieso (zloto-brazowy stek)
+        if (y >= 18 && y <= 27 && x >= 8 && x <= 23)
+            br_spr_tex[33][x][y] = (x >= 19 && y >= 21 && y <= 24) ? 0x00EEEEEE : (((x + y) & 1) ? 0x00A85818 : 0x00884410);
+        // 34: Kly potwora (dwa ostre biale kly)
+        if (y >= 16 && y <= 28 && ((x >= 11 && x <= 13 && y - 16 >= x - 11) || (x >= 18 && x <= 20 && y - 16 >= 20 - x)))
+            br_spr_tex[34][x][y] = (y <= 19) ? 0x00FFFFFF : 0x00E8DEC0;
+        // 35: Futro bestii (ciemne geste futro)
+        if (y >= 17 && y <= 28 && x >= 7 && x <= 24)
+            br_spr_tex[35][x][y] = ((x * 3 + y) & 1) ? 0x004A3828 : 0x002E2218;
+        // 3: Ognisko (polana drewna + plomien)
+        br_spr_tex[3][x][y] = 0;
+        if (y >= 26 && y <= 30 && x >= 6 && x <= 25) br_spr_tex[3][x][y] = 0x006E4218;
+        if (y >= 15 && y <= 26 && x >= 10 && x <= 21 && ((x - 16)*(x - 16) + (y - 23)*(y - 23) <= 36))
+            br_spr_tex[3][x][y] = (y >= 21) ? 0x00FFFF00 : 0x00FF4400;
+    }
+
+
+    for (int id = 0; id < 36; id++) {
+        int bx0 = 31, bx1 = 0, by0 = 31, by1 = 0;
+        for (int x = 0; x < 32; x++)
+            for (int y = 0; y < 32; y++)
+                if (br_spr_tex[id][x][y] != 0) {
+                    if (x < bx0) bx0 = x; if (x > bx1) bx1 = x;
+                    if (y < by0) by0 = y; if (y > by1) by1 = y;
+                }
+        if (bx0 > bx1) { bx0 = 0; bx1 = 31; by0 = 0; by1 = 31; }
+        br_spr_x0[id] = bx0; br_spr_x1[id] = bx1; br_spr_y0[id] = by0; br_spr_y1[id] = by1;
+    }
+
     int x0 = 31, x1 = 0, y0 = 31, y1 = 0;
 for (int x = 0; x < 32; x++)
 for (int y = 0; y < 32; y++)
@@ -490,10 +631,10 @@ static int br_can_move_to(int nx, int ny, int radius, int self_idx)
         }
     for (int i = 0; i < BR_MAX_ENT; i++) {
         if (i == self_idx || !br_ents[i].active || !br_ents[i].alive) continue;
-        if (br_ents[i].type >= 3 && br_ents[i].type != 6) continue;
+        if (br_ents[i].type >= 3 && br_ents[i].type != 6 && br_ents[i].type != 4 && br_ents[i].type != 5 && br_ents[i].type != 30) continue;
         int dx = nx - br_ents[i].x; if (dx < 0) dx = -dx;
         int dy = ny - br_ents[i].y; if (dy < 0) dy = -dy;
-        int min_d = radius + br_ents[i].radius - 20;
+        int min_d = radius + br_ents[i].radius - 55;
         if (dx < min_d && dy < min_d) return 0;
     }
     return 1;
@@ -753,7 +894,7 @@ static void br_inv_reset(void)
 static int br_inv_give(int item_id, int amount)
 {
     // Najpierw szukamy istniejacego stosu (dla granatow i przedmiotow >= 11)
-    if (item_id >= 11) {
+    if (item_id >= 8) {
         for (int i = 0; i < 36; i++)
             if (br_inv_type[i] == item_id && br_inv_cnt[i] < 9) {
                 br_inv_cnt[i] += amount;
@@ -768,7 +909,7 @@ static int br_inv_give(int item_id, int amount)
     for (int i = 0; i < 36; i++)
         if (br_inv_type[i] == 0 || br_inv_cnt[i] <= 0) {
             br_inv_type[i] = item_id;
-            br_inv_cnt[i] = (item_id < 11) ? 1 : (amount > 9 ? 9 : amount);
+            br_inv_cnt[i] = (item_id < 8) ? 1 : (amount > 9 ? 9 : amount);
             return 1;
         }
     return 0;
@@ -783,11 +924,27 @@ static const char* br_slot_short(int id)
     if (id == 10) return "POCH";
     if (id == 11) return "FLAR";
     if (id == 12) return "BUTL";
+    if (id == 13) return "DRUT";
+    if (id == 14) return "LAMP";
+    if (id == 15) return "APTE";
+    if (id == 16) return "TARC";
     if (id == 19) return "TASM";
     if (id == 20) return "SZMA";
+    if (id == 21) return "OLEJ";
+    if (id == 17) return "BARY";
+    if (id == 18) return "NAMI";
     if (id == 22) return "BAND";
     if (id == 23) return "WODA";
     if (id == 24) return "JEDZ";
+    if (id == 3)  return "OGNI";
+    if (id == 6)  return "WKLY";
+    if (id == 26) return "STOL";
+    if (id == 27) return "GARN";
+    if (id == 28) return "ZUPA";
+    if (id == 32) return "MIES";
+    if (id == 33) return "PIEC";
+    if (id == 34) return "KLY ";
+    if (id == 35) return "FUTR";
     return "----";
 }
 
@@ -830,7 +987,7 @@ static void br_backpack_ui(int* cur_slot, int* out_drop_ent)
             int tid = br_inv_type[i], cnt = br_inv_cnt[i];
             if (tid > 0 && cnt > 0) {
                 draw_string(sx + 14, sy + 22, br_slot_short(tid), br_slot_col(tid));
-                if (tid >= 11 && cnt > 1) {
+                if (tid >= 8 && cnt > 1) {
                     char cb[4] = {'x', (char)('0' + cnt), 0};
                     draw_string(sx + 38, sy + 42, cb, 0x00FFFFFF);
                 }
@@ -1138,7 +1295,11 @@ static int br_dm_recv(uint8_t out_sip[4], uint16_t* out_sport, BRNetPkt* out_pkt
 
 // === STREAMING FRAGMENTOW MAPY (CHUNKI), PROGRESJA POZIOMOW I ZAPIS BACKROOM.SAV (MAX 4 GRACZY) ===
 #define BR_MAX_PLAYERS   4
-#define BR_MAX_COLLECTED 256
+#define BR_MAX_COLLECTED 4096
+
+static int br_diff_idx = 1;
+static const int br_diff_step[3] = { 250, 200, 150 };
+static const char* br_diff_lbl[3] = { "LATWY (Co 250 kratek)", "SREDNI (Co 200 kratek)", "TRUDNY (Co 150 kratek)" };
 
 typedef struct {
     uint8_t active;
@@ -1153,9 +1314,11 @@ typedef struct {
     uint32_t world_seed;
     int32_t  level;
     int32_t  explored_chunks;
+    int32_t  difficulty;
     BRPlayerSlot players[BR_MAX_PLAYERS];
     uint16_t collected_cnt;
-    uint16_t collected_xy[BR_MAX_COLLECTED];
+    int32_t  collected_gx[BR_MAX_COLLECTED];
+    int32_t  collected_gy[BR_MAX_COLLECTED];
 } __attribute__((packed)) BRSaveState;
 
 static BRSaveState br_state;
@@ -1170,9 +1333,8 @@ static unsigned int br_hash2d(int gx, int gy, uint32_t seed, int lvl)
 
 static int br_is_item_collected(int gx, int gy)
 {
-    uint16_t code = (uint16_t)(((gx & 0xFF) << 8) | (gy & 0xFF));
     for (int i = 0; i < (int)br_state.collected_cnt && i < BR_MAX_COLLECTED; i++)
-        if (br_state.collected_xy[i] == code) return 1;
+        if (br_state.collected_gx[i] == gx && br_state.collected_gy[i] == gy) return 1;
     return 0;
 }
 
@@ -1180,7 +1342,9 @@ static void br_mark_item_collected(int gx, int gy)
 {
     if (br_is_item_collected(gx, gy)) return;
     if (br_state.collected_cnt < BR_MAX_COLLECTED) {
-        br_state.collected_xy[br_state.collected_cnt++] = (uint16_t)(((gx & 0xFF) << 8) | (gy & 0xFF));
+        br_state.collected_gx[br_state.collected_cnt] = gx;
+        br_state.collected_gy[br_state.collected_cnt] = gy;
+        br_state.collected_cnt++;
     }
 }
 
@@ -1223,7 +1387,8 @@ static void br_sync_infinite_window(int max_render_steps, int dm_mode, int* out_
     int32_t dist_x = wgx; if (dist_x < 0) dist_x = -dist_x;
     int32_t dist_y = wgy; if (dist_y < 0) dist_y = -dist_y;
     int32_t max_dist = (dist_x > dist_y) ? dist_x : dist_y;
-    int depth_lvl = 1 + (int)(max_dist / 100); // Poziom wzrasta dokladnie co 100 kratek od (0, 0)!
+    int step_d = br_diff_step[br_diff_idx];
+    int depth_lvl = (max_dist < 100) ? 1 : (2 + (int)((max_dist - 100) / step_d));
     if (depth_lvl > br_state.level) {
         br_state.level = depth_lvl;
         if (out_lvl_up) *out_lvl_up = 1;
@@ -1246,7 +1411,7 @@ static void br_sync_infinite_window(int max_render_steps, int dm_mode, int* out_
             br_ents[i].x -= shift_x * 256;
             br_ents[i].y -= shift_y * 256;
             if (br_ents[i].x < 256 || br_ents[i].x >= 63 * 256 || br_ents[i].y < 256 || br_ents[i].y >= 63 * 256) {
-                if (!(dm_mode > 0 && i == 0)) br_ents[i].active = 0;
+                if (!(dm_mode > 0 && i == 0) && br_ents[i].type != 31 && br_ents[i].type != 6 && br_ents[i].type != 3 && br_ents[i].type != 26 && br_ents[i].type != 27 && br_ents[i].type != 29 && br_ents[i].type != 30) br_ents[i].active = 0;
             }
         }
     }
@@ -1311,6 +1476,37 @@ static void br_sync_infinite_window(int max_render_steps, int dm_mode, int* out_
                 br_map[clx][cly] = 0;
 
     // Spawn widocznych przedmiotow na podlodze i potworow w oddali
+
+    // Gwarantowane surowce startowe w pobliskich korytarzach (jesli jeszcze nie zebrane)
+    const int st_loot[8][3] = {
+        { 5,  0, 8},  // RURA
+        { 6,  1, 8},  // RURA
+        { 5, -1, 9},  // META
+        { 0,  5, 19}, // TASMA
+        {-5,  0, 20}, // SZMATKA
+        { 0, -5, 13}, // DRUT
+        { 6, -2, 23}, // WODA MIGDALOWA
+        {-6,  2, 21}  // OLEJ
+    };
+    for (int sl = 0; sl < 8; sl++) {
+        int sgx = st_loot[sl][0], sgy = st_loot[sl][1], stp = st_loot[sl][2];
+        if (br_is_item_collected(sgx, sgy)) continue;
+        int slx = sgx - (int)br_win_ox, sly = sgy - (int)br_win_oy;
+        if (slx < 2 || slx > 61 || sly < 2 || sly > 61) continue;
+        br_map[slx][sly] = 0;
+        int exs = 0;
+        for (int i = 2; i < BR_MAX_ENT; i++)
+            if (br_ents[i].active && br_ents[i].alive && (br_ents[i].x >> 8) == slx && (br_ents[i].y >> 8) == sly) { exs = 1; break; }
+        if (!exs) {
+            for (int i = 2; i < BR_MAX_ENT; i++) {
+                if (!br_ents[i].active || !br_ents[i].alive) {
+                    br_ents[i] = (BREntity){1, 1, stp, slx * 256 + 128, sly * 256 + 128, 1, 1, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                    break;
+                }
+            }
+        }
+    }
+
     int ent_start = 1; // Slot 0 zarezerwowany dla Starego (lub Gracza 2 w Co-op)
     int x0 = pgx - 24; if (x0 < 2) x0 = 2;
     int x1 = pgx + 24; if (x1 > 61) x1 = 61;
@@ -1325,7 +1521,8 @@ static void br_sync_infinite_window(int max_render_steps, int dm_mode, int* out_
             if (gx >= -2 && gx <= 2 && gy >= -2 && gy <= 2) continue;
 
             unsigned int h = br_hash2d(gx, gy, br_state.world_seed ^ 0x9933U, 0);
-            if ((h % 7) != 0) continue;
+            int item_mod = (br_diff_idx == 0) ? 3 : ((br_diff_idx == 1) ? 4 : 5);
+            if ((int)(h % (unsigned int)item_mod) != 0) continue;
 
             int dup = 0;
             for (int i = ent_start; i < BR_MAX_ENT; i++)
@@ -1333,30 +1530,44 @@ static void br_sync_infinite_window(int max_render_steps, int dm_mode, int* out_
             if (dup) continue;
 
             int32_t agx = (gx < 0 ? -gx : gx), agy = (gy < 0 ? -gy : gy);
-            int32_t d_sp = agx + agy;
+            int32_t d_sp = (agx > agy) ? agx : agy;
             int roll = (int)((h >> 8) % 100);
-            int mob_prob = (d_sp < 22) ? 0 : (15 + br_state.level * 5);
-            if (mob_prob > 45) mob_prob = 45;
+            int mob_prob = (br_state.level <= 1 || d_sp < 100) ? 0 : (14 + br_state.level * 5);
+            if (mob_prob > 50) mob_prob = 50;
 
             int tp = 23;
             if (roll < mob_prob) {
-                if (agx >= 100 || agy >= 100) tp = (int)((h >> 14) % 3); // Bacteria (1) od 100 X/Y
-                else tp = ((h >> 14) & 1) ? 2 : 0;
+                int mpick = (int)((h >> 14) % 100);
+                if (br_state.level == 2) tp = 0;
+                else if (br_state.level == 3) tp = (mpick < 50) ? 2 : 0;
+                else if (br_state.level == 4) tp = (mpick < 45) ? 4 : ((mpick < 75) ? 2 : 0);
+                else {
+                    if (mpick < 25) tp = 5;
+                    else if (mpick < 50) tp = 1;
+                    else if (mpick < 75) tp = 4;
+                    else if (mpick < 90) tp = 2;
+                    else tp = 0;
+                }
+            } else if ((h % 35) == 0 && d_sp >= 16) {
+                tp = 31;
             } else {
-                int ir = (int)((h >> 16) % 8);
-                if (ir == 0) tp = 23;      // Woda Migdalowa
-                else if (ir == 1) tp = 24; // Racja Zywnosciowa
-                else if (ir == 2) tp = 25; // Bateria
-                else if (ir == 3) tp = 22; // Bandaz
-                else if (ir == 4) tp = 8;  // Rura
-                else if (ir == 5) tp = 9;  // Metal
-                else if (ir == 6) tp = 19; // Tasma
-                else tp = 20;              // Szmatka
+                int ir = (int)((h >> 16) % 11);
+                if (ir <= 1) tp = 8;
+                else if (ir == 2) tp = 23;
+                else if (ir == 3) tp = 24;
+                else if (ir == 4) tp = 25;
+                else if (ir == 5) tp = 22;
+                else if (ir == 6) tp = 9;
+                else if (ir == 7) tp = 19;
+                else if (ir == 8) tp = 20;
+                else if (ir == 9) tp = 13;
+                else tp = 21;
             }
 
-            int ehp = (tp <= 2) ? (80 + br_state.level * 25) : 1;
+            int is_mob = (tp <= 2 || tp == 4 || tp == 5);
+            int ehp = is_mob ? (80 + br_state.level * 30 + (tp == 4 ? 40 : 0)) : 1;
             for (int i = ent_start; i < BR_MAX_ENT; i++) {
-                if (!br_ents[i].active) {
+                if (!br_ents[i].active || !br_ents[i].alive) {
                     br_ents[i] = (BREntity){1, 1, tp, lx * 256 + 128, ly * 256 + 128, ehp, ehp, 85, 0, 0, 20, 0, 1, 0, 0, 0, 0};
                     break;
                 }
@@ -1380,39 +1591,139 @@ static void br_inv_consume(int item_id, int amount) {
         }
     }
 }
-static void br_crafting_ui(void) {
+static void br_crafting_ui_mode(int at_table) {
     int sel = 0;
-    const char* status = "[W/S] Wybierz | [ENTER/SPACJA] Stworz | [C/ESC] Zamknij";
+    const char* status = at_table ? "STOL RZEMIESLNICZY: Wszystkie receptury odblokowane!" : "PODRECZNY CRAFTING [C]: Zbuduj STOL, aby odblokowac reszte!";
     while (sh_get_char() != 0);
     while (1) {
-        int c_rura = br_inv_count_total(8), c_meta = br_inv_count_total(9), c_tasm = br_inv_count_total(19), c_szma = br_inv_count_total(20), c_woda = br_inv_count_total(23);
-        tex2d_rect(170, 140, 684, 440, 0x00141C2E); tex2d_rect(170, 140, 684, 34, 0x000055AA);
-        draw_string(190, 149, "WARSZTAT CRAFTINGU BACKROOMS [C] | TWORZENIE Z SUROWCOW", 0x00FFFF00);
-        draw_string(190, 190, "SUROWCE: RURA | META | TASMA | SZMATKA | WODA", 0x0000FFFF);
-        const char* rn[4] = {"1. WLOCZNIA (Obrona przed potworami!)", "2. POCHODNIA (Swieci bez baterii, wypala sie)", "3. BANDAZ LECZNICZY (+35 HP)", "4. ZAMKNIJ WARSZTAT"};
-        const char* rq[4] = {"Wymaga: 1x RURA + 1x META + 1x TASM", "Wymaga: 1x RURA + 1x SZMA", "Wymaga: 1x SZMA + 1x WODA", "[ESC]"};
-        int ok[4] = {(c_rura >= 1 && c_meta >= 1 && c_tasm >= 1), (c_rura >= 1 && c_szma >= 1), (c_szma >= 1 && c_woda >= 1), 1};
-        for (int i = 0; i < 4; i++) {
-            int ry = 236 + i * 64;
-            tex2d_rect(190, ry, 644, 52, (i == sel) ? 0x00244888 : 0x000E1626);
-            draw_string(206, ry + 10, rn[i], (i == sel) ? 0x00FFFF00 : 0x00FFFFFF);
-            draw_string(206, ry + 30, rq[i], ok[i] ? 0x0000FF88 : 0x00FF5555);
+        int c_rura = br_inv_count_total(8), c_meta = br_inv_count_total(9), c_tasm = br_inv_count_total(19);
+        int c_szma = br_inv_count_total(20), c_woda = br_inv_count_total(23), c_drut = br_inv_count_total(13);
+        int c_olej = br_inv_count_total(21), c_butl = br_inv_count_total(12), c_kly  = br_inv_count_total(34);
+
+        tex2d_rect(110, 60, 804, 630, 0x00141C2E);
+        tex2d_rect(110, 60, 804, 34, at_table ? 0x00006633 : 0x000055AA);
+        draw_string(130, 69, at_table ? "STOL RZEMIESLNICZY (PELNY CRAFTING)" : "PODRECZNY CRAFTING [C] (Zbuduj STOL aby odblokowac wiecej!)", 0x00FFFF00);
+
+        const char* rn[10] = {
+            "1. STOL RZEMIESLNICZY (Postaw [SPACJA], uzyj [F])",
+            "2. OGNISKO (Postaw [SPACJA], piecz mieso [F], zabierz [G])",
+            "3. BARYKADA (Blokuje potwory, podnies [G])",
+            "4. POCHODNIA (Swieci bez baterii)",
+            "5. BANDAZ LECZNICZY (+35 HP)",
+            "6. [STOL] WLOCZNIA Z KLAMI (85 DMG - z Klow potwora!)",
+            "7. [STOL] WLOCZNIA METALOWA (55 DMG)",
+            "8. [STOL] NAMIOT (Postaw i spij [F], zloz [G])",
+            "9. [STOL] GARNEK DO GOTOWANIA (Gotuj zupy [F])",
+            "10. [STOL] LAMPA OLEJOWA (Dlugie swiatlo 3x)"
+        };
+        const char* rq[10] = {
+            "Wymaga: 2x RURA + 1x META + 1x TASM",
+            "Wymaga: 1x SZMA + 1x OLEJ (lub 2x RURA + 1x SZMA)",
+            "Wymaga: 2x RURA + 1x DRUT",
+            "Wymaga: 1x RURA + 1x SZMA",
+            "Wymaga: 1x SZMA + 1x WODA",
+            "Wymaga: 1x RURA + 2x KLY + 1x TASM (Wymaga Stolu)",
+            "Wymaga: 1x RURA + 1x META + 1x TASM (Wymaga Stolu)",
+            "Wymaga: 2x RURA + 2x SZMA + 1x TASM (Wymaga Stolu)",
+            "Wymaga: 2x META + 1x DRUT (Wymaga Stolu)",
+            "Wymaga: 1x BUTL + 1x OLEJ + 1x SZMA (Wymaga Stolu)"
+        };
+        int ok[10] = {
+            (c_rura >= 2 && c_meta >= 1 && c_tasm >= 1),
+            ((c_szma >= 1 && c_olej >= 1) || (c_rura >= 2 && c_szma >= 1)),
+            (c_rura >= 2 && c_drut >= 1),
+            (c_rura >= 1 && c_szma >= 1),
+            (c_szma >= 1 && c_woda >= 1),
+            (at_table && c_rura >= 1 && c_kly >= 2 && c_tasm >= 1),
+            (at_table && c_rura >= 1 && c_meta >= 1 && c_tasm >= 1),
+            (at_table && c_rura >= 2 && c_szma >= 2 && c_tasm >= 1),
+            (at_table && c_meta >= 2 && c_drut >= 1),
+            (at_table && c_butl >= 1 && c_olej >= 1 && c_szma >= 1)
+        };
+
+        for (int i = 0; i < 10; i++) {
+            int ry = 104 + i * 52;
+            tex2d_rect(130, ry, 764, 44, (i == sel) ? 0x00244888 : 0x000E1626);
+            draw_string(144, ry + 5, rn[i], (i == sel) ? 0x00FFFF00 : ((i >= 5 && !at_table) ? 0x00778899 : 0x00FFFFFF));
+            draw_string(144, ry + 24, rq[i], ok[i] ? 0x0000FF88 : 0x00FF5555);
         }
-        tex2d_rect(190, 516, 644, 36, 0x000A101C); draw_string(202, 526, status, 0x0000FFFF);
+
+        tex2d_rect(130, 636, 764, 34, 0x000A101C);
+        draw_string(142, 645, status, 0x0000FFFF);
+
         char k = 0; while ((k = sh_get_char()) == 0) kernel_delay_ms(10);
         if (k == 27 || k == 'c' || k == 'C') break;
-        if (k == 'w' || k == 'W' || k == 0x11) sel = (sel + 3) % 4;
-        if (k == 's' || k == 'S' || k == 0x12) sel = (sel + 1) % 4;
+        if (k == 'w' || k == 'W' || k == 0x11) sel = (sel + 9) % 10;
+        if (k == 's' || k == 'S' || k == 0x12) sel = (sel + 1) % 10;
         if (k == 10 || k == 13 || k == ' ') {
-            if (sel == 3) break;
-            if (!ok[sel]) { status = "BRAK WYMAGANYCH SUROWCOW!"; continue; }
-            if (sel == 0 && br_inv_give(7, 1)) { br_inv_consume(8, 1); br_inv_consume(9, 1); br_inv_consume(19, 1); status = "WYCRAFTOWANO WLOCZNIE!"; }
-            else if (sel == 1 && br_inv_give(10, 1)) { br_inv_consume(8, 1); br_inv_consume(20, 1); status = "WYCRAFTOWANO POCHODNIE!"; }
-            else if (sel == 2 && br_inv_give(22, 1)) { br_inv_consume(20, 1); br_inv_consume(23, 1); status = "WYCRAFTOWANO BANDAZ!"; }
+            if (!ok[sel]) { status = (sel >= 5 && !at_table) ? "PODEJDZ DO STOLU RZEMIESLNICZEGO [F]!" : "BRAK WYMAGANYCH SUROWCOW!"; continue; }
+            if (sel == 0 && br_inv_give(26, 1)) { br_inv_consume(8, 2); br_inv_consume(9, 1); br_inv_consume(19, 1); status = "WYCRAFTOWANO STOL RZEMIESLNICZY!"; }
+            else if (sel == 1 && br_inv_give(3, 1)) { if (c_szma >= 1 && c_olej >= 1) { br_inv_consume(20, 1); br_inv_consume(21, 1); } else { br_inv_consume(8, 2); br_inv_consume(20, 1); } status = "WYCRAFTOWANO OGNISKO! Postaw [SPACJA], piecz [F]!"; }
+            else if (sel == 2 && br_inv_give(17, 1)) { br_inv_consume(8, 2); br_inv_consume(13, 1); status = "WYCRAFTOWANO BARYKADE!"; }
+            else if (sel == 3 && br_inv_give(10, 1)) { br_inv_consume(8, 1); br_inv_consume(20, 1); status = "WYCRAFTOWANO POCHODNIE!"; }
+            else if (sel == 4 && br_inv_give(22, 1)) { br_inv_consume(20, 1); br_inv_consume(23, 1); status = "WYCRAFTOWANO BANDAZ!"; }
+            else if (sel == 5 && br_inv_give(6, 1))  { br_inv_consume(8, 1); br_inv_consume(34, 2); br_inv_consume(19, 1); status = "WYCRAFTOWANO WLOCZNIE Z KLAMI (85 DMG)!"; }
+            else if (sel == 6 && br_inv_give(7, 1))  { br_inv_consume(8, 1); br_inv_consume(9, 1); br_inv_consume(19, 1); status = "WYCRAFTOWANO WLOCZNIE METALOWA (55 DMG)!"; }
+            else if (sel == 7 && br_inv_give(18, 1)) { br_inv_consume(8, 2); br_inv_consume(20, 2); br_inv_consume(19, 1); status = "WYCRAFTOWANO NAMIOT!"; }
+            else if (sel == 8 && br_inv_give(27, 1)) { br_inv_consume(9, 2); br_inv_consume(13, 1); status = "WYCRAFTOWANO GARNEK!"; }
+            else if (sel == 9 && br_inv_give(14, 1)) { br_inv_consume(12, 1); br_inv_consume(21, 1); br_inv_consume(20, 1); status = "WYCRAFTOWANO LAMPE OLEJOWA!"; }
         }
     }
     while (sh_get_char() != 0);
 }
+
+static void br_crafting_ui(void) { br_crafting_ui_mode(0); }
+
+
+static void br_campfire_ui(void) {
+    while (sh_get_char() != 0);
+    while (1) {
+        int c_mies = br_inv_count_total(32);
+        tex2d_rect(212, 220, 600, 250, 0x001E120C);
+        tex2d_rect(212, 220, 600, 34, 0x00CC4400);
+        draw_string(230, 229, "OGNISKO [F] | PIECZENIE SUROWEGO MIESA", 0x00FFFF00);
+        draw_string(230, 276, "Receptura: 1x MIES (Surowe Mieso z potwora)", 0x00FFFFFF);
+        draw_string(230, 304, "Efekt: Piecze PIEC (Pieczone Mieso: +65 Glod, +25 HP)", 0x0000FF88);
+        draw_string(230, 350, (c_mies >= 1) ? "[ENTER / SPACJA] UPIECZ MIESO TERAZ!" : "Brak Surowego Miesa (pokonaj potwora!)", (c_mies >= 1) ? 0x0000FF00 : 0x00FF5555);
+        draw_string(230, 415, "[ESC / F] Odejdz od ogniska   |   [G] Zabierz ognisko", 0x00CCCCCC);
+        char k = 0; while ((k = sh_get_char()) == 0) kernel_delay_ms(10);
+        if (k == 27 || k == 'f' || k == 'F') break;
+        if ((k == 10 || k == 13 || k == ' ') && c_mies >= 1) {
+            if (br_inv_give(33, 1)) {
+                br_inv_consume(32, 1);
+                draw_string(230, 382, "UPIECZONO MIESO! Otrzymano PIEC!", 0x00FFFF00);
+                kernel_delay_ms(500);
+            }
+        }
+    }
+    while (sh_get_char() != 0);
+}
+
+static void br_cooking_pot_ui(void) {
+    while (sh_get_char() != 0);
+    while (1) {
+        int c_jedz = br_inv_count_total(24), c_woda = br_inv_count_total(23);
+        tex2d_rect(212, 220, 600, 260, 0x00181410);
+        tex2d_rect(212, 220, 600, 34, 0x00AA4400);
+        draw_string(230, 229, "GARNEK DO GOTOWANIA [F] | CIEPLY POSILEK", 0x00FFFF00);
+        draw_string(230, 276, "Receptura: 1x JEDZ (Racja) + 1x WODA (Woda Migdalowa)", 0x00FFFFFF);
+        draw_string(230, 304, "Efekt: Tworzy CIEPLY POSILEK (+75 Glod, +45 Woda, +30 HP + Butelka)", 0x0000FF88);
+draw_string(230, 350, (c_jedz >= 1 && c_woda >= 1) ? "[ENTER / SPACJA] UGOTUJ TERAZ!" : "Brak skladnikow (potrzeba 1x JEDZ + 1x WODA)", (c_jedz >= 1 && c_woda >= 1) ? 0x0000FF00 : 0x00FF5555);
+draw_string(230, 420, "[ESC / F] Odejdź od garnka   |   [G] Zabierz garnek do plecaka", 0x00CCCCCC);
+char k = 0; while ((k = sh_get_char()) == 0) kernel_delay_ms(10);
+if (k == 27 || k == 'f' || k == 'F') break;
+if ((k == 10 || k == 13 || k == ' ') && c_jedz >= 1 && c_woda >= 1) {
+if (br_inv_give(28, 1)) {
+br_inv_consume(24, 1); br_inv_consume(23, 1);
+br_inv_give(12, 1); // Zostaje Szklana Butelka!
+draw_string(230, 384, "UGOTOWANO CIEPLY POSILEK! Zostala tez Szklana Butelka!", 0x00FFFF00);
+kernel_delay_ms(600);
+}
+}
+}
+while (sh_get_char() != 0);
+}
+
 static int br_stary_talked = 0;
 static void br_talk_to_stary_ui(void) {
     while (sh_get_char() != 0);
@@ -1432,6 +1743,149 @@ static void br_talk_to_stary_ui(void) {
     while (sh_get_char() != 0);
 }
 
+
+
+#define BR_MAX_ALLIES 322
+typedef struct {
+    int active;
+    int recruited;
+    int ent_idx;
+    int hp;
+    uint8_t inv_type[12];
+    uint8_t inv_cnt[12];
+} BRAllyData;
+
+static BRAllyData br_allies[BR_MAX_ALLIES];
+
+static void br_allies_reset(void)
+{
+    for (int a = 0; a < BR_MAX_ALLIES; a++) {
+        br_allies[a].active = 0;
+        br_allies[a].recruited = 0;
+        br_allies[a].ent_idx = -1;
+        br_allies[a].hp = 100;
+        for (int s = 0; s < 12; s++) { br_allies[a].inv_type[s] = 0; br_allies[a].inv_cnt[s] = 0; }
+    }
+}
+
+static int br_ally_give(int a_idx, int item_id, int amount)
+{
+    if (a_idx < 0 || a_idx >= BR_MAX_ALLIES) return 0;
+    for (int s = 0; s < 12; s++) {
+        if (br_allies[a_idx].inv_type[s] == item_id && br_allies[a_idx].inv_cnt[s] < 9) {
+            br_allies[a_idx].inv_cnt[s] = (uint8_t)(br_allies[a_idx].inv_cnt[s] + amount);
+            if (br_allies[a_idx].inv_cnt[s] > 9) br_allies[a_idx].inv_cnt[s] = 9;
+            return 1;
+        }
+    }
+    for (int s = 0; s < 12; s++) {
+        if (br_allies[a_idx].inv_type[s] == 0 || br_allies[a_idx].inv_cnt[s] == 0) {
+            br_allies[a_idx].inv_type[s] = (uint8_t)item_id;
+            br_allies[a_idx].inv_cnt[s]  = (uint8_t)(amount > 9 ? 9 : amount);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int br_ally_has_spear(int a_idx)
+{
+    if (a_idx < 0 || a_idx >= BR_MAX_ALLIES) return 0;
+    for (int s = 0; s < 12; s++)
+        if (br_allies[a_idx].inv_type[s] == 7 && br_allies[a_idx].inv_cnt[s] > 0) return 1;
+    return 0;
+}
+
+static void br_ally_trade_ui(int a_idx)
+{
+    if (a_idx < 0 || a_idx >= BR_MAX_ALLIES) return;
+    int col_side = 0; // 0 = Plecak Starego (Zabierz), 1 = Twoj Pasek (Daj Staremu)
+    int sel = 0;
+    const char* status = "[LEWO/PRAWO] Zmien plecak | [W/S] Wybierz | [ENTER/SPACJA] Przenies | [F/ESC] Zamknij";
+    while (sh_get_char() != 0);
+    while (1) {
+        tex2d_rect(130, 120, 764, 480, 0x00141C2E);
+        tex2d_rect(130, 120, 764, 34, 0x00006644);
+        draw_string(150, 129, "EKWIPUNEK TOWARZYSZA (STARY Z MLEKIEM) | WYMIANA RZECZY", 0x00FFFF00);
+        draw_string(150, 166, br_ally_has_spear(a_idx) ? "STATUS STAREGO: UZBROJONY W WLOCZNIE (45 DMG)!" : "STATUS STAREGO: BEZ BRONI (Daj mu WLOC z prawej!)", br_ally_has_spear(a_idx) ? 0x0000FF00 : 0x00FFAA00);
+
+        draw_string(160, 200, "PLECAK STAREGO (Zabierz):", col_side == 0 ? 0x00FFFF00 : 0x00AAAAAA);
+        draw_string(520, 200, "TWOJ PASEK 1-9 (Daj mu):", col_side == 1 ? 0x00FFFF00 : 0x00AAAAAA);
+
+        for (int i = 0; i < 9; i++) {
+            int ry = 228 + i * 32;
+            // Lewa kolumna: Plecak Starego
+            int a_tid = br_allies[a_idx].inv_type[i], a_cnt = br_allies[a_idx].inv_cnt[i];
+            tex2d_rect(160, ry, 310, 26, (col_side == 0 && sel == i) ? 0x00245888 : 0x000E1626);
+            if (a_tid > 0 && a_cnt > 0) {
+                char lb[16] = {0};
+                const char* sn = br_slot_short(a_tid);
+                lb[0]=sn[0]; lb[1]=sn[1]; lb[2]=sn[2]; lb[3]=sn[3]; lb[4]=' '; lb[5]='x'; lb[6]=(char)('0'+a_cnt);
+                draw_string(174, ry + 6, lb, 0x0000FF88);
+            } else draw_string(174, ry + 6, "(pusty slot)", 0x00445566);
+
+            // Prawa kolumna: Twoj pasek 1..9
+            int p_tid = br_inv_type[i], p_cnt = br_inv_cnt[i];
+            tex2d_rect(520, ry, 330, 26, (col_side == 1 && sel == i) ? 0x00245888 : 0x000E1626);
+            if (p_tid > 0 && p_cnt > 0) {
+                char lb[16] = {0};
+                const char* sn = br_slot_short(p_tid);
+                lb[0]=sn[0]; lb[1]=sn[1]; lb[2]=sn[2]; lb[3]=sn[3]; lb[4]=' '; lb[5]='x'; lb[6]=(char)('0'+p_cnt);
+                draw_string(534, ry + 6, lb, 0x0000FFFF);
+            } else draw_string(534, ry + 6, "(pusty slot)", 0x00445566);
+        }
+
+        tex2d_rect(150, 535, 724, 34, 0x000A101C);
+        draw_string(162, 544, status, 0x0000FFFF);
+
+        char k = 0; while ((k = sh_get_char()) == 0) kernel_delay_ms(10);
+        if (k == 27 || k == 'f' || k == 'F') break;
+        if (k == 'a' || k == 'A' || k == 0x13 || k == 'd' || k == 'D' || k == 0x14) col_side = !col_side;
+        if (k == 'w' || k == 'W' || k == 0x11) sel = (sel + 8) % 9;
+        if (k == 's' || k == 'S' || k == 0x12) sel = (sel + 1) % 9;
+        if (k == 10 || k == 13 || k == ' ') {
+            if (col_side == 0) {
+                // Zabierz od Starego do siebie
+                int tid = br_allies[a_idx].inv_type[sel];
+                if (tid > 0 && br_allies[a_idx].inv_cnt[sel] > 0 && br_inv_give(tid, 1)) {
+                    if (--br_allies[a_idx].inv_cnt[sel] <= 0) br_allies[a_idx].inv_type[sel] = 0;
+                    status = "Zabrano przedmiot z plecaka Starego!";
+                }
+            } else {
+                // Daj Staremu ze swojego paska (Latarki id==2 nie oddajemy)
+                int tid = br_inv_type[sel];
+                if (tid == 2) { status = "Nie mozesz oddac swojej jedynej latarki!"; continue; }
+                if (tid > 0 && br_inv_cnt[sel] > 0 && br_ally_give(a_idx, tid, 1)) {
+                    if (--br_inv_cnt[sel] <= 0) br_inv_type[sel] = 0;
+                    status = (tid == 7) ? "DANO STARYMU WLOCZNIE! Teraz zadaje 45 DMG!" : "Przekazano przedmiot Staremu!";
+                }
+            }
+        }
+    }
+    while (sh_get_char() != 0);
+}
+
+
+static void br_drop_mob_loot(int mob_type, int mx, int my)
+{
+    int drops[3] = {0, 0, 0};
+    if (mob_type == 2) { drops[0] = 32; drops[1] = 34; }
+    else if (mob_type == 4) { drops[0] = 32; drops[1] = 20; }
+    else if (mob_type == 5) { drops[0] = 34; drops[1] = 32; drops[2] = 35; }
+    else if (mob_type == 1) { drops[0] = 34; drops[1] = 13; }
+    else { drops[0] = 20; }
+
+    for (int d = 0; d < 3; d++) {
+        if (drops[d] == 0) continue;
+        for (int ei = 1; ei < BR_MAX_ENT; ei++) {
+            if (!br_ents[ei].active || !br_ents[ei].alive) {
+                br_ents[ei] = (BREntity){1, 1, drops[d], mx + (d - 1) * 55, my + (d % 2) * 45, 1, 1, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                break;
+            }
+        }
+    }
+}
+
 void backroom_explorer_game(void)
 {
     if (!framebuffer) return;
@@ -1443,17 +1897,24 @@ void backroom_explorer_game(void)
 
     while (1) {
         tex2d_cls(0x00101420);
-        const char* labels[6] = {
+        const char* labels[7] = {
             "1. EKSPEDYCJA SOLO (Proceduralne Backroomsy)",
             "2. KONTYNUUJ EKSPEDYCJE (Wczytaj BACKROOM.SAV)",
-            "3. EDYTOR MAP (Wybierz rozmiar 16x16..64x64)",
+            "3. POZIOM TRUDNOSCI (Lewo/Prawo):",
             "4. CO-OP MULTIPLAYER: ZALOZ SERWER (HOST)",
             "5. CO-OP MULTIPLAYER: PRZEGLADARKA LOBBY",
-            "6. WYJSCIE DO KONSOLI"
+            "6. USTAWIENIA GRAFIKI [O]",
+            "7. WYJSCIE DO KONSOLI"
         };
+        const char* vals[7] = { "[ENTER]", "[ENTER]", br_diff_lbl[br_diff_idx], "[ENTER]", "[ENTER]", "[ENTER]", "[ESC]" };
         int sel = 0;
-        int act = tex_window_dialog("BACKROOMS EXPLORER - PROCEDURAL LEVEL 0 (CO-OP)", labels, 0, 6, &sel);
-        if (act == -1 || (sel == 5 && act == 1)) { sh_render_screen(1); return; }
+        int act = tex_window_dialog("BACKROOMS EXPLORER - SURVIVAL HORROR (CO-OP)", labels, vals, 7, &sel);
+        if (act == -1 || (sel == 6 && act == 1)) { sh_render_screen(1); return; }
+        if (sel == 2 && (act == 1 || act == 2 || act == -2)) {
+            br_diff_idx = (br_diff_idx + (act == -2 ? 2 : 1)) % 3;
+            continue;
+        }
+        if (sel == 5 && act == 1) { br_gfx_options_ui(); continue; }
         if (sel == 0 && act == 1) { custom_loaded = 0; dm_mode = 0; break; }
         if (sel == 1 && act == 1) {
             if (br_load_host_progress()) { custom_loaded = 2; dm_mode = 0; break; }
@@ -1517,22 +1978,24 @@ void backroom_explorer_game(void)
     int angle = 180;         // Patrzysz prosto na Starego na (0, 0)
 
     if (dm_mode > 0) {
-        if (!custom_loaded) br_build_deathmatch_arena(arena_dim);
-        else {
-            for (int i = 0; i < BR_MAX_PROJ; i++) br_projs[i].active = 0;
-            for (int i = BR_MAX_ENT - 1; i >= 1; i--) br_ents[i] = br_ents[i - 1];
-            for (int i = 1; i < BR_MAX_ENT; i++)
-                if (br_ents[i].active && (br_ents[i].type <= 2 || br_ents[i].type == 6)) br_ents[i].active = 0;
-            br_ents[0] = (BREntity){1, 1, 1, (br_cur_w - 4) * 256 + 128, (br_cur_h - 4) * 256 + 128, 100, 100, 92, 0, 0, 0, 0};
-        }
-        int far_sp = br_cur_w - 4;
+        br_cur_w = 64; br_cur_h = 64; br_reset_doors();
+        for (int x = 0; x < 64; x++) for (int y = 0; y < 64; y++) br_map[x][y] = 0;
+        for (int i = 0; i < BR_MAX_ENT; i++) br_ents[i].active = 0;
+        for (int i = 0; i < BR_MAX_PROJ; i++) br_projs[i].active = 0;
+        unsigned int tsc_s; __asm__ volatile ("rdtsc" : "=a"(tsc_s));
+        br_state.world_seed = tsc_s ? tsc_s : 2026001;
+        br_state.level = 1; br_state.explored_chunks = 0; br_state.collected_cnt = 0;
+        br_win_ox = -32; br_win_oy = -32;
         if (dm_mode == 1) {
-            px = 3 * 256 + 128; py = 3 * 256 + 128; angle = 45;
-            br_ents[0].x = far_sp * 256 + 128; br_ents[0].y = far_sp * 256 + 128;
+            px = 33 * 256 + 128; py = 32 * 256 + 128; angle = 180;
+            br_world_px = 1 * 256 + 128; br_world_py = 0 * 256 + 128;
+            br_ents[0] = (BREntity){1, 1, 31, 33 * 256 + 128, 33 * 256 + 128, 100, 100, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         } else {
-            px = far_sp * 256 + 128; py = far_sp * 256 + 128; angle = 225;
-            br_ents[0].x = 3 * 256 + 128; br_ents[0].y = 3 * 256 + 128;
+            px = 33 * 256 + 128; py = 33 * 256 + 128; angle = 180;
+            br_world_px = 1 * 256 + 128; br_world_py = 1 * 256 + 128;
+            br_ents[0] = (BREntity){1, 1, 31, 33 * 256 + 128, 32 * 256 + 128, 100, 100, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         }
+        br_ents[1] = (BREntity){1, 1, 6, 32 * 256 + 128, 32 * 256 + 128, 9999, 9999, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         net_nat_open_port(BR_DM_PORT);
         char my_ip_txt[20]; net_format_ip(net_my_ip, my_ip_txt);
         char pub_ip_txt[20]; net_format_ip(net_public_ip_ok ? net_public_ip : net_my_ip, pub_ip_txt);
@@ -1546,7 +2009,7 @@ void backroom_explorer_game(void)
         draw_string(205, 315, net_upnp_ok ? "PORT UDP 7777: OTWARTY AUTOMATYCZNIE (UPnP/NAT-PMP)" : "PORT UDP 7777: GOTOWY (STUN / HOLE PUNCHING)", 0x0000FF88);
         draw_string(205, 370, "[ESC] Anuluj", 0x00FF6666);
 
-        BRNetPkt hello = {{'W','3','D','M'}, (uint8_t)(dm_mode == 1 ? 11 : 10), (int16_t)px, (int16_t)py, (int16_t)angle, 100, 0, 0, 0};
+        BRNetPkt hello = {{'W','3','D','M'}, (uint8_t)(dm_mode == 1 ? 11 : 10), (int16_t)px, (int16_t)py, (int16_t)angle, 100, (int16_t)(br_state.world_seed & 0x7FFF), (uint8_t)br_diff_idx, (uint8_t)((br_state.world_seed >> 15) & 0xFF)};
         int attempts = 0, connected = 0;
         while (!connected) {
             if (sh_get_char() == 27) { sh_render_screen(1); return; }
@@ -1596,6 +2059,10 @@ void backroom_explorer_game(void)
                 br_dm_send(peer_ip, peer_port, &hello);
                 uint8_t sip[4]; uint16_t sport = 0, rlen = 0; BRNetPkt rx;
                 if (udp_recv(BR_DM_PORT, sip, &sport, (uint8_t*)&rx, sizeof(rx), &rlen) && rlen >= sizeof(BRNetPkt) && rx.magic[0] == 'W') {
+                    br_state.world_seed = ((uint32_t)rx.frags & 0x7FFFU) | (((uint32_t)rx.hit_dmg) << 15);
+                    if (rx.firing < 3) br_diff_idx = rx.firing;
+                    br_last_chunk_x = -999; br_last_chunk_y = -999;
+                    br_sync_infinite_window(br_qual_steps[br_qual_idx], dm_mode, 0);
                     br_ents[0].x = rx.x; br_ents[0].y = rx.y;
                     for (int ei = 1; ei < BR_MAX_ENT; ei++) br_ents[ei].active = 0;
                     int got_parts = 0; uint8_t* mflat = (uint8_t*)br_map;
@@ -1623,8 +2090,7 @@ void backroom_explorer_game(void)
                         }
                         kernel_delay_ms(5);
                     }
-int nf = br_cur_w - 4;
-px = nf * 256 + 128; py = nf * 256 + 128;
+px = 33 * 256 + 128; py = 33 * 256 + 128; angle = 180;
 connected = 1;
 } else if (++attempts >= 50) { sh_render_screen(1); return; }
 }
@@ -1675,6 +2141,12 @@ int lvl_up = 0;
         int32_t old_ox = br_win_ox, old_oy = br_win_oy;
         br_world_px = br_win_ox * 256 + px;
         br_world_py = br_win_oy * 256 + py;
+        {
+            int32_t vgx = br_world_px >> 8, vgy = br_world_py >> 8;
+            for (int vx = -3; vx <= 3; vx++)
+                for (int vy_i = -3; vy_i <= 3; vy_i++)
+                    br_mark_item_collected((int)(vgx + vx), (int)(vgy + vy_i));
+        }
         br_sync_infinite_window(br_qual_steps[br_qual_idx], dm_mode, &lvl_up);
         if (br_win_ox != old_ox || br_win_oy != old_oy) {
             px = (int)(br_world_px - br_win_ox * 256);
@@ -1683,7 +2155,7 @@ int lvl_up = 0;
         }
         if (lvl_up) {
             level = br_state.level;
-            msg = "ZAPUSZCZASZ SIE CORAZ DALEJ! Wzrasta zagrozenie w Backrooms!";
+            msg = (br_state.level == 2) ? "POZIOM 2: W ciemnosci czai sie SMILER (tylko straszy)!" : ((br_state.level == 3) ? "POZIOM 3: Pojawil sie SKIN-STEALER!" : ((br_state.level == 4) ? "POZIOM 4: Uwaga na zoltego PARTYGOERA!" : "POZIOM 5+: Wkraczasz w strefe BACTERII i OGAROW CIENIA!"));
             br_dirty = 1;
         }
         br_state.players[0].x = (int16_t)px; br_state.players[0].y = (int16_t)py; br_state.players[0].angle = (int16_t)angle;
@@ -1698,7 +2170,7 @@ if ((pt_mbtn & 4) && !prev_mmb) gren_req = 1;
 prev_mmb = (pt_mbtn & 4); prev_lmb = (pt_mbtn & 1); prev_rmb = (pt_mbtn & 2);
 }
 char k = 0;
-int drop_req = 0, open_bp = 0, open_chat = 0, open_gfx = 0, open_craft = 0;
+int drop_req = 0, open_bp = 0, open_chat = 0, open_gfx = 0, open_craft = 0, pickup_struct = 0, open_cmd = 0;
         while ((k = sh_get_char()) != 0) {
             if (k == 27) { pt_mouse_disable(); sh_render_screen(1); return; }
             else if (k == 0x17) { br_f3_debug = !br_f3_debug; br_dirty = 1; }
@@ -1711,6 +2183,8 @@ int drop_req = 0, open_bp = 0, open_chat = 0, open_gfx = 0, open_craft = 0;
             else if (k == 'l' || k == 'L') { if (battery > 0) { flashlight_on = !flashlight_on; msg = flashlight_on ? "LATARKA WLACZONA" : "LATARKA WYLACZONA"; } else { flashlight_on = 0; msg = "ROZLADOWANA BATERIA LATARKI!"; } br_dirty = 1; }
             else if (k == 'o' || k == 'O') open_gfx = 1;
             else if (k == 'c' || k == 'C') open_craft = 1;
+            else if (k == 'g' || k == 'G') pickup_struct = 1;
+            else if (k == '/') open_cmd = 1;
             else if (k >= '1' && k <= '9') {
                 active_slot = k - '1';
                 int tid = br_inv_type[active_slot];
@@ -1719,7 +2193,25 @@ int drop_req = 0, open_bp = 0, open_chat = 0, open_gfx = 0, open_craft = 0;
                 br_dirty = 1;
             }
         }
-                                if (open_craft) {
+                                        if (pickup_struct) {
+for (int si = 1; si < BR_MAX_ENT; si++) {
+if (!br_ents[si].active || !br_ents[si].alive) continue;
+int et = br_ents[si].type;
+if (et == 3 || et == 26 || et == 27 || et == 29 || et == 30) {
+int sdx = px - br_ents[si].x; if (sdx < 0) sdx = -sdx;
+int sdy = py - br_ents[si].y; if (sdy < 0) sdy = -sdy;
+if (sdx < 420 && sdy < 420) {
+int item_back = (et == 30) ? 17 : ((et == 29) ? 18 : et);
+if (br_inv_give(item_back, 1)) {
+br_ents[si].active = 0; br_ents[si].alive = 0; br_dirty = 1;
+msg = "Zebrano obiekt z powrotem do ekwipunku!";
+}
+break;
+}
+}
+}
+}
+        if (open_craft) {
             pt_mouse_disable();
             br_crafting_ui();
             pt_mouse_enable();
@@ -1730,6 +2222,52 @@ int drop_req = 0, open_bp = 0, open_chat = 0, open_gfx = 0, open_craft = 0;
             br_gfx_options_ui();
             pt_mouse_enable();
             hud_init_done = 0; last_hp = -1; last_ar = -1; last_ammo = -1; last_sc = -1; last_lv = -1; last_wp = -1; last_st = -1; last_msg = 0;
+            br_dirty = 1;
+        }
+                if (open_cmd) {
+            char cmdb[40] = "/"; int clen = 1;
+            for (int ki = 0; ki < 128; ki++) sh_key_down[ki] = 0;
+            while (1) {
+                tex2d_rect(20, 626, 620, 34, 0x000A1428);
+                tex2d_rect(20, 626, 620, 2, 0x00FFFF00);
+                draw_string(30, 636, "KOMENDA (/getstary, /tpstary):", 0x00FFFF00);
+                draw_string(280, 636, cmdb, 0x0000FF00);
+                char ck = 0; while ((ck = sh_get_char()) == 0) kernel_delay_ms(8);
+                if (ck == 27) break;
+                if (ck == 10 || ck == 13) {
+                    while (clen > 0 && cmdb[clen - 1] == ' ') cmdb[--clen] = 0;
+                    if (string_equals(cmdb, "/getstary") || string_equals(cmdb, "getstary")) {
+                        int a_slot = -1;
+                        for (int a = 0; a < BR_MAX_ALLIES; a++) if (!br_allies[a].active) { a_slot = a; break; }
+                        if (a_slot == -1) a_slot = 0;
+                        int e_slot = -1;
+                        for (int ei = 1; ei < BR_MAX_ENT; ei++) if (!br_ents[ei].active || !br_ents[ei].alive) { e_slot = ei; break; }
+                        if (e_slot == -1) e_slot = BR_MAX_ENT - 1;
+                        int sx = px + ((br_cos_lut[angle] * 280) >> 10);
+                        int sy = py + ((br_sin_lut[angle] * 280) >> 10);
+                        if ((sx >> 8) >= 1 && (sx >> 8) < 63 && (sy >> 8) >= 1 && (sy >> 8) < 63) br_map[sx >> 8][sy >> 8] = 0;
+                        br_ents[e_slot] = (BREntity){1, 1, 31, sx, sy, 150, 150, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                        br_allies[a_slot].active = 1; br_allies[a_slot].recruited = 1; br_allies[a_slot].ent_idx = e_slot; br_allies[a_slot].hp = 150;
+                        br_ally_give(a_slot, 23, 1);
+                        msg = "PRZYWOLANO STAREGO Z MLEKIEM DO EKIPY! [F = Wymiana plecaka]";
+                    } else if (string_equals(cmdb, "/tpstary")) {
+                        br_win_ox = -32; br_win_oy = -32;
+                        px = 33 * 256 + 128; py = 32 * 256 + 128; angle = 180;
+                        br_world_px = 1 * 256 + 128; br_world_py = 0 * 256 + 128;
+                        br_last_chunk_x = -999; br_last_chunk_y = -999;
+                        br_sync_infinite_window(br_qual_steps[br_qual_idx], 0, 0);
+                        for (int sx = 28; sx <= 37; sx++) for (int sy = 28; sy <= 37; sy++) br_map[sx][sy] = 0;
+                        br_ents[0] = (BREntity){1, 1, 6, 32 * 256 + 128, 32 * 256 + 128, 9999, 9999, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                        msg = "TELEPORTOWANO DO STAREGO NA (0, 0)!";
+                    } else {
+                        msg = "Nieznana komenda! Dostepne: /getstary , /tpstary";
+                    }
+                    break;
+                }
+                if (ck == 8 && clen > 1) cmdb[--clen] = 0;
+                else if (ck >= 32 && ck <= 126 && clen < 32) { cmdb[clen++] = ck; cmdb[clen] = 0; }
+            }
+            for (int ki = 0; ki < 128; ki++) sh_key_down[ki] = 0;
             br_dirty = 1;
         }
         if (open_chat) {
@@ -1777,17 +2315,17 @@ int drop_req = 0, open_bp = 0, open_chat = 0, open_gfx = 0, open_craft = 0;
                 shoot_req = 0; br_dirty = 1;
                 if (battery > 0) { flashlight_on = !flashlight_on; msg = flashlight_on ? "LATARKA: WLACZONA" : "LATARKA: WYLACZONA"; }
                 else { flashlight_on = 0; msg = "BRAK ENERGII W LATARCE! Znajdz baterie!"; }
-                        } else if ((held_id == 7 || held_id == 8) && br_inv_cnt[active_slot] > 0) {
+                        } else if ((held_id == 6 || held_id == 7 || held_id == 8) && br_inv_cnt[active_slot] > 0) {
                 shoot_req = 0; weapon_anim = 4; br_dirty = 1;
-                int dmg_melee = (held_id == 7) ? 55 : 25;
-                if (target_ent_idx != -1 && br_ents[target_ent_idx].active && br_ents[target_ent_idx].alive && br_ents[target_ent_idx].type <= 2) {
+                int dmg_melee = (held_id == 6) ? 85 : ((held_id == 7) ? 55 : 25);
+                if (target_ent_idx != -1 && br_ents[target_ent_idx].active && br_ents[target_ent_idx].alive && (br_ents[target_ent_idx].type <= 2 || br_ents[target_ent_idx].type == 4 || br_ents[target_ent_idx].type == 5)) {
                     int sdx = px - br_ents[target_ent_idx].x; if (sdx < 0) sdx = -sdx;
                     int sdy = py - br_ents[target_ent_idx].y; if (sdy < 0) sdy = -sdy;
-                    if (sdx < 460 && sdy < 460) {
+                    if (sdx < 580 && sdy < 580) {
                         br_ents[target_ent_idx].hp -= dmg_melee;
                         br_ents[target_ent_idx].hurt_timer = 4;
                         br_ents[target_ent_idx].ai_state = 2;
-                        if (br_ents[target_ent_idx].hp <= 0) { br_ents[target_ent_idx].alive = 0; msg = (held_id == 7) ? "POKONANO BYTA WLOCZNIA!" : "POKONANO BYTA METALOWA RURA!"; }
+                        if (br_ents[target_ent_idx].hp <= 0) { br_ents[target_ent_idx].alive = 0; br_drop_mob_loot(br_ents[target_ent_idx].type, br_ents[target_ent_idx].x, br_ents[target_ent_idx].y); msg = "POKONANO POTWORA! Wypadly lupy (Mieso / Kly / Futro)!"; }
                         else msg = (held_id == 7) ? "DZGNieto BYTA WLOCZNIA (-55 HP)!" : "UDERZONO BYTA RURA (-25 HP)!";
                     } else msg = "Za daleko na cios! Podejdz blizej!";
                 } else msg = (held_id == 7) ? "Machnieto wlocznia!" : "Machnieto metalowa rura!";
@@ -1807,7 +2345,31 @@ int drop_req = 0, open_bp = 0, open_chat = 0, open_gfx = 0, open_craft = 0;
             } else if (held_id >= 11 && held_id <= 13 && br_inv_cnt[active_slot] > 0) {
                 shoot_req = 0; gren_req = 1; gren_type = held_id;
                 if (--br_inv_cnt[active_slot] <= 0) br_inv_type[active_slot] = 0;
-            } else if (held_id >= 22 && held_id <= 25 && br_inv_cnt[active_slot] > 0) {
+                        } else if ((held_id == 3 || held_id == 17 || held_id == 18 || held_id == 26 || held_id == 27) && br_inv_cnt[active_slot] > 0) {
+                shoot_req = 0; br_dirty = 1;
+                int place_x = px + ((br_cos_lut[angle] * 240) >> 10);
+                int place_y = py + ((br_sin_lut[angle] * 240) >> 10);
+                int plx = place_x >> 8, ply = place_y >> 8;
+                if (plx < 1 || plx >= 63 || ply < 1 || ply >= 63 || br_map[plx][ply] != 0) { place_x = px; place_y = py; }
+                int ent_tp = (held_id == 17) ? 30 : ((held_id == 18) ? 29 : held_id);
+                for (int ei = 2; ei < BR_MAX_ENT; ei++) {
+                    if (!br_ents[ei].active || !br_ents[ei].alive) {
+                        br_ents[ei] = (BREntity){1, 1, ent_tp, place_x, place_y, 200, 200, 96, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                        if (--br_inv_cnt[active_slot] <= 0) br_inv_type[active_slot] = 0;
+                        msg = (held_id == 3) ? "ROZPALONO OGNISKO! [F=Piecz mieso, G=Zabierz]" : ((held_id == 17) ? "POSTAWIONO BARYKADE! [G=Zabierz]" : ((held_id == 18) ? "ROZBITO NAMIOT! [F=Spij, G=Zloz]" : ((held_id == 26) ? "POSTAWIONO STOL RZEMIESLNICZY! [F=Uzyj, G=Zabierz]" : "POSTAWIONO GARNEK! [F=Gotuj, G=Zabierz]")));
+                        if (dm_mode > 0) { BRNetPkt spkt = {{'W','3','D','M'}, 7, (int16_t)(br_win_ox + (place_x >> 8)), (int16_t)(br_win_oy + (place_y >> 8)), (int16_t)ent_tp, 0, 0, 0, 0}; br_dm_send(peer_ip, peer_port, &spkt); }
+                        break;
+                    }
+                }
+            } else if (held_id == 32 && br_inv_cnt[active_slot] > 0) { shoot_req = 0; hunger += 15; if (hunger > 100) hunger = 100; sanity -= 12; if (sanity < 0) sanity = 0; if (--br_inv_cnt[active_slot] <= 0) br_inv_type[active_slot] = 0; br_dirty = 1; msg = "ZJEDZONO SUROWE MIESO (+15 Glod, -12 Psych - upiecz na Ognisku!)"; } else if (held_id == 33 && br_inv_cnt[active_slot] > 0) { shoot_req = 0; hunger += 65; if (hunger > 100) hunger = 100; hp += 25; if (hp > 100) hp = 100; if (--br_inv_cnt[active_slot] <= 0) br_inv_type[active_slot] = 0; br_dirty = 1; msg = "ZJEDZONO PIECZONE MIESO (+65 Glod, +25 HP)!"; } else if (held_id == 28 && br_inv_cnt[active_slot] > 0) {
+shoot_req = 0; br_dirty = 1;
+hunger += 75; if (hunger > 100) hunger = 100;
+thirst += 45; if (thirst > 100) thirst = 100;
+hp += 30; if (hp > 100) hp = 100;
+sanity += 20; if (sanity > 100) sanity = 100;
+if (--br_inv_cnt[active_slot] <= 0) br_inv_type[active_slot] = 0;
+msg = "ZJEDZONO CIEPLY POSILEK (+75 Glod, +45 Woda, +30 HP)!";
+} else if (held_id == 15 && br_inv_cnt[active_slot] > 0) { shoot_req = 0; hp += 80; if (hp > 100) hp = 100; sanity += 30; if (sanity > 100) sanity = 100; if (--br_inv_cnt[active_slot] <= 0) br_inv_type[active_slot] = 0; br_dirty = 1; msg = "UZYTO DUZEJ APTECZKI (+80 HP, +30 PSYCH)!"; } else if (held_id >= 22 && held_id <= 25 && br_inv_cnt[active_slot] > 0) {
                 shoot_req = 0; br_dirty = 1;
                 if (held_id == 22) {
                     if (hp >= 100) msg = "Masz juz pelne 100 HP!";
@@ -1842,9 +2404,18 @@ int drop_req = 0, open_bp = 0, open_chat = 0, open_gfx = 0, open_craft = 0;
                 msg = "Wyrzucono przedmiot/granat z aktywnego slota!";
             } else msg = "Tego przedmiotu nie mozna wyrzucic!";
         }
-                if (++surv_tick >= 240) {
+                if (++surv_tick >= 650) {
             surv_tick = 0;
-                        if (held_id == 10 && br_inv_cnt[active_slot] > 0) {
+                                    if (held_id == 14 && br_inv_cnt[active_slot] > 0) {
+                torch_fuel -= 1;
+                if (torch_fuel <= 0) {
+                    torch_fuel = 100;
+                    if (--br_inv_cnt[active_slot] <= 0) br_inv_type[active_slot] = 0;
+msg = "OLEJ W LAMPIE WYPALIL SIE DO ZERA!";
+br_dirty = 1;
+}
+}
+            if (held_id == 10 && br_inv_cnt[active_slot] > 0) {
                 torch_fuel -= 3;
                 if (torch_fuel <= 0) {
                     torch_fuel = 100;
@@ -1858,8 +2429,10 @@ int drop_req = 0, open_bp = 0, open_chat = 0, open_gfx = 0, open_craft = 0;
                 if (battery <= 0) { battery = 0; flashlight_on = 0; msg = "LATARKA ZGASLA! Bateria rozladowana!"; }
                 br_dirty = 1;
             }
+            static int hunger_sub = 0;
+            hunger_sub ^= 1;
             if (thirst > 0) thirst--;
-            if (hunger > 0) hunger -= (sh_shift_down ? 2 : 1);
+            if (hunger > 0 && hunger_sub) hunger -= (sh_shift_down ? 2 : 1);
             if (hunger < 0) hunger = 0;
             if (!flashlight_on && sanity > 0) sanity--;
             if (thirst == 0 || hunger == 0) { hp -= 1; msg = "ODWODNIENIE LUB GLOD! Wypij Wode Migdalowa lub zjedz jedzenie!"; br_dirty = 1; }
@@ -1941,7 +2514,28 @@ int fx = (px + (br_cos_lut[angle] * 260) / 1024) >> 8;
 int fy = (py + (br_sin_lut[angle] * 260) / 1024) >> 8;
 if (fx >= 0 && fx < br_cur_w && fy >= 0 && fy < br_cur_h) {
             for (int si = 0; si < BR_MAX_ENT; si++) {
-                if (br_ents[si].active && br_ents[si].alive && br_ents[si].type == 6) {
+                                if (br_ents[si].active && br_ents[si].alive && (br_ents[si].type == 3 || br_ents[si].type == 26 || br_ents[si].type == 27 || br_ents[si].type == 29)) {
+int sdx = px - br_ents[si].x; if (sdx < 0) sdx = -sdx;
+int sdy = py - br_ents[si].y; if (sdy < 0) sdy = -sdy;
+if (sdx < 420 && sdy < 420) {
+pt_mouse_disable();
+if (br_ents[si].type == 26) br_crafting_ui_mode(1);
+else if (br_ents[si].type == 3) br_campfire_ui();
+                        else if (br_ents[si].type == 27) br_cooking_pot_ui();
+else if (br_ents[si].type == 29) {
+tex2d_cls(0x0004060C);
+draw_string(360, 350, "SPISZ W NAMIOCIE... ODPOCZYNEK...", 0x0000FF88);
+kernel_delay_ms(900);
+hp += 50; if (hp > 100) hp = 100;
+sanity += 60; if (sanity > 100) sanity = 100;
+stamina = 100;
+msg = "WYSPAŁES SIE W NAMIOCIE! (+50 HP, +60 Psych, 100% Energii)";
+}
+pt_mouse_enable();
+br_dirty = 1;
+}
+}
+if (br_ents[si].active && br_ents[si].alive && br_ents[si].type == 6) {
                     int sdx = px - br_ents[si].x; if (sdx < 0) sdx = -sdx;
                     int sdy = py - br_ents[si].y; if (sdy < 0) sdy = -sdy;
                     if (sdx < 450 && sdy < 450) {
@@ -2042,6 +2636,26 @@ else if (rxp.pkt_type == 3 && rxp.x >= 0 && rxp.x < br_cur_w && rxp.y >= 0 && rx
 else if (rxp.pkt_type == 4) { for (int i = 0; i < BR_MAX_PROJ; i++) if (!br_projs[i].active) { br_projs[i] = (BRProjectile){1, 6, rxp.proj_tex, rxp.x, rxp.y, rxp.vx, rxp.vy, rxp.hit_dmg, 36, 110, 12}; break; } msg = "UWAGA! Granat Gracza 2!"; br_dirty = 1; }
 else if (rxp.pkt_type == 5) { for (int i = 0; i < BR_MAX_PROJ; i++) if (!br_projs[i].active) { br_projs[i] = (BRProjectile){1, 8, rxp.proj_tex, rxp.x, rxp.y, rxp.vx, rxp.vy, 0, 20, 0, 0}; break; } br_dirty = 1; }
 else if (rxp.pkt_type == 6) { br_chat_push("[GRACZ 2]: ", rxp.chat_txt); br_dirty = 1; }
+else if (rxp.pkt_type == 7) {
+    int lx = (int)rxp.x - (int)br_win_ox, ly = (int)rxp.y - (int)br_win_oy;
+    if (lx >= 1 && lx < 63 && ly >= 1 && ly < 63) {
+        for (int ei = 2; ei < BR_MAX_ENT; ei++) {
+            if (!br_ents[ei].active || !br_ents[ei].alive) {
+                br_ents[ei] = (BREntity){1, 1, (int)rxp.angle, lx * 256 + 128, ly * 256 + 128, 200, 200, 96, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                br_dirty = 1; break;
+            }
+        }
+    }
+}
+else if (rxp.pkt_type == 8) {
+    br_mark_item_collected((int)rxp.x, (int)rxp.y);
+    int lx = (int)rxp.x - (int)br_win_ox, ly = (int)rxp.y - (int)br_win_oy;
+    for (int ei = 2; ei < BR_MAX_ENT; ei++) {
+        if (br_ents[ei].active && br_ents[ei].alive && (br_ents[ei].x >> 8) == lx && (br_ents[ei].y >> 8) == ly && br_ents[ei].type >= 8) {
+            br_ents[ei].alive = 0; br_dirty = 1;
+        }
+    }
+}
 }
 }
 for (int p = 0; p < BR_MAX_PROJ; p++) {
@@ -2113,24 +2727,26 @@ continue;
 if (e->hurt_timer > 0) { e->hurt_timer--; br_dirty = 1; }
 int dx = px - e->x, dy = py - e->y;
 int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
-if (e->type >= 3 && e->type != 6) {
-if (adx < 210 && ady < 210) { br_mark_item_collected(e->x >> 8, e->y >> 8);
-if (e->type == 3 && hp < 100) { hp += 25; if (hp > 100) hp = 100; e->alive = 0; msg = "Zebrano apteczke (+25 HP)!"; br_dirty = 1; }
+if (e->type == 30) continue;
+            if (e->type >= 3 && e->type != 6 && e->type != 4 && e->type != 5) {
+if (adx < 210 && ady < 210) { int32_t cgx = br_win_ox + (e->x >> 8), cgy = br_win_oy + (e->y >> 8);
+br_mark_item_collected((int)cgx, (int)cgy);
+if (dm_mode > 0) { BRNetPkt cpkt = {{'W','3','D','M'}, 8, (int16_t)cgx, (int16_t)cgy, 0, 0, 0, 0, 0}; br_dm_send(peer_ip, peer_port, &cpkt); }
+if (e->type == 3) { continue; }
 else if (e->type == 4) { ammo += 16; e->alive = 0; msg = "Zebrano amunicje (+16)!"; br_dirty = 1; }
 else if (e->type == 5) { score += 500; e->alive = 0; msg = "Zebrano skarb (+500 pkt)!"; br_dirty = 1; }
 else if (e->type == 8 && br_inv_give(8, 1)) { e->alive = 0; br_dirty = 1; msg = "Zebrano METALOWA RURE (surowiec do craftingu [C])!"; }
                     else if (e->type == 9 && br_inv_give(9, 1)) { e->alive = 0; br_dirty = 1; msg = "Zebrano KAWALEK METALU (surowiec do craftingu [C])!"; }
-                    else if (e->type >= 11 && e->type <= 13 && br_inv_give(e->type, 1)) { e->alive = 0; br_dirty = 1; msg = (e->type == 12) ? "Zebrano SZKLANA BUTELKE!" : "Zebrano FLARE SWIETLNA!"; }
+                    else if (e->type >= 11 && e->type <= 13 && br_inv_give(e->type, 1)) { e->alive = 0; br_dirty = 1; msg = (e->type == 13) ? "Zebrano DRUT MIEDZIANY (surowiec [C])!" : ((e->type == 12) ? "Zebrano SZKLANA BUTELKE!" : "Zebrano FLARE SWIETLNA!"); }
 else if (e->type == 19 && br_inv_give(19, 1)) { e->alive = 0; br_dirty = 1; msg = "Zebrano TASME KLEJACA (surowiec do craftingu [C])!"; }
 else if (e->type == 20 && br_inv_give(20, 1)) { e->alive = 0; br_dirty = 1; msg = "Zebrano SZMATKE (surowiec do craftingu [C])!"; }
-                    else if (e->type == 21) {
-                        int ep = br_rand(0, 1), bonus = br_rand(23, 25);
-                        e->alive = 0; ammo += 35;
-                        br_inv_give(ep == 0 ? 5 : 6, 1);
-                        br_inv_give(bonus, 1);
-                        if (bonus == 25) br_inv_give(24, 1);
-                        msg = (ep == 0) ? "EPICKA SKRZYNIA: WYRZUTNIA RAKIET + MIKSTURA/ZAKLOCACZ!" : "EPICKA SKRZYNIA: RAILGUN LASER + MIKSTURA/ZAKLOCACZ!";
-                        br_dirty = 1;
+                    else if ((e->type >= 32 && e->type <= 35) && br_inv_give(e->type, 1)) {
+                        e->alive = 0; br_dirty = 1;
+                        msg = (e->type == 32) ? "Zebrano SUROWE MIESO (upiecz na Ognisku [F])!" : ((e->type == 34) ? "Zebrano KLY POTWORA (do Wloczni z Klami [C])!" : ((e->type == 35) ? "Zebrano FUTRO BESTII!" : "Zebrano PIECZONE MIESO!"));
+                    }
+                    else if (e->type == 21 && br_inv_give(21, 1)) {
+                        e->alive = 0; br_dirty = 1;
+                        msg = "Zebrano KANISTER Z OLEJEM (do Lampy Olejowej [C])!";
                     }
                     else if (e->type == 25) {
                         e->alive = 0; battery += 45; if (battery > 100) battery = 100; br_dirty = 1;
@@ -2165,7 +2781,7 @@ if (adx < 2400 && ady < 2400) {
 
     if ((e->type == 0 || e->type == 2) && (e->look_timer > 14 || (flashlight_on && player_looking && adx + ady < 1100))) {
         e->ai_state = 2; // Chowa sie za rog
-    } else if (e->type == 1 && e->look_timer > 12) {
+    } else if ((e->type == 1 || e->type == 4 || e->type == 5) && e->look_timer > 12) {
         e->ai_state = 3; // Szarza / Atak!
         msg = "UWAGA! BACTERIA CIE ZAUWAZYLA - UCIEKAJ!";
     } else if (adx + ady < 650 && los) {
@@ -2195,12 +2811,20 @@ if (adx < 2400 && ady < 2400) {
             int sx = (dx > 0) ? spd_e : -spd_e, sy = (dy > 0) ? spd_e : -spd_e;
             if (br_can_move_to(e->x + sx, e->y, e->radius, i)) { e->x += sx; br_dirty = 1; }
             if (br_can_move_to(e->x, e->y + sy, e->radius, i)) { e->y += sy; br_dirty = 1; }
-            if (adx < 210 && ady < 210) {
+            if (adx < 240 && ady < 240) {
                 if (e->shoot_cd <= 0) {
-                    hp -= (12 + br_state.level * 3);
-                    sanity -= 10; if (sanity < 0) sanity = 0;
-                    e->shoot_cd = 22;
-                    msg = "BYT CIE ZAATAKOWAL! Uciekaj lub uzyj Flar/Bandaza!";
+                    if (e->type == 0) {
+                        // Smiler tylko straszy (zero obrazen HP, zabiera tylko 8 Psychiki i znika za rog!)
+                        sanity -= 8; if (sanity < 0) sanity = 0;
+                        e->ai_state = 2;
+                        e->shoot_cd = 35;
+                        msg = "SMILER WYJAWIL SIE Z CIEMNOSCI I CIE PRZESTRASZYL! (-8 PSYCH)";
+                    } else {
+                        if (e->type == 0) { sanity -= 8; if (sanity < 0) sanity = 0; e->ai_state = 2; msg = "SMILER CIE PRZESTRASZYL! (-8 PSYCH)"; } else { int raw_d = 12 + br_state.level * 3; if (br_inv_count_total(16) > 0) raw_d >>= 1; hp -= raw_d; }
+                        sanity -= 10; if (sanity < 0) sanity = 0;
+                        e->shoot_cd = 22;
+                        msg = "BYT CIE ZAATAKOWAL! Uciekaj lub uzyj Wloczni/Bandaza!";
+                    }
                     br_dirty = 1;
                 }
             }
@@ -2214,7 +2838,7 @@ unsigned int* orig_fb = framebuffer; unsigned int orig_pitch = framebuffer_pitch
 framebuffer = br_backbuf; framebuffer_pitch = BR_VIEW_W * 4;
 int dirX = br_cos_lut[angle], dirY = br_sin_lut[angle];
 int planeX = (-dirY * 680) / 1024, planeY = (dirX * 680) / 1024;
-int any_light = ((flashlight_on && battery > 0) || (br_inv_type[active_slot] == 10 && br_inv_cnt[active_slot] > 0));
+int any_light = ((flashlight_on && battery > 0) || ((br_inv_type[active_slot] == 10 || br_inv_type[active_slot] == 14) && br_inv_cnt[active_slot] > 0));
 const uint64_t ceil_col64 = any_light ? (((uint64_t)0x00242218 << 32) | 0x00242218ULL) : 0x00000000ULL;
 const uint64_t floor_col64 = 0x00000000ULL;
 int cur_rays = br_res_rays[br_res_idx], cur_strip = br_res_strip[br_res_idx], max_steps = br_qual_steps[br_qual_idx], use_fog = (br_qual_idx >= 3);
@@ -2267,7 +2891,7 @@ int tex_step = (32 << 16) / full_h, tex_pos = (drawStart - ((BR_VIEW_H - full_h)
 unsigned int* fb_p = br_backbuf + (r * cur_strip);
 int y = 0;
 int pairs = cur_strip >> 1, center_diff = r - (cur_rays >> 1); if (center_diff < 0) center_diff = -center_diff;
-int has_torch = (br_inv_type[active_slot] == 10 && br_inv_cnt[active_slot] > 0);
+int has_torch = ((br_inv_type[active_slot] == 10 || br_inv_type[active_slot] == 14) && br_inv_cnt[active_slot] > 0);
 int in_beam = ((flashlight_on && battery > 0 && center_diff < (cur_rays / 3)) || has_torch);
 for (; y < drawStart; y++) { uint64_t cc = ((y % 28 < 4) && ((r & 15) >= 4 && (r & 15) <= 11)) ? 0x00F4FAFF00F4FAFFULL : ceil_col64; uint64_t* f64 = (uint64_t*)fb_p; for (int pr = 0; pr < pairs; pr++) f64[pr] = cc; fb_p += view_pitch32; }
 for (; y < drawEnd; y++) { unsigned int col = tex_col[(tex_pos >> 16) & 31]; tex_pos += tex_step; 
@@ -2292,7 +2916,7 @@ int rx = br_ents[i].x - px, ry = br_ents[i].y - py, fwd = (dirX * rx + dirY * ry
 if (fwd <= 32) continue;
 int side_d = (dirY * rx - dirX * ry) >> 10; if (side_d < 0) side_d = -side_d;
 if (side_d > fwd + 160) continue;
-spr_x[scnt] = br_ents[i].x + br_ents[i].peek_ox; spr_y[scnt] = br_ents[i].y + br_ents[i].peek_oy; spr_tex_id[scnt] = (br_ents[i].type <= 2 && br_ents[i].ai_state == 3 && (br_ents[i].anim_frame & 4)) ? (14 + br_ents[i].type) : br_ents[i].type; spr_ent_ref[scnt] = i; spr_y_shift[scnt] = 0; spr_scale[scnt] = 1;
+spr_x[scnt] = br_ents[i].x + br_ents[i].peek_ox; spr_y[scnt] = br_ents[i].y + br_ents[i].peek_oy; spr_tex_id[scnt] = ((br_ents[i].type <= 2 || br_ents[i].type == 4 || br_ents[i].type == 5) && br_ents[i].ai_state == 3 && (br_ents[i].anim_frame & 4)) ? (br_ents[i].type <= 2 ? (14 + br_ents[i].type) : (13 + br_ents[i].type)) : br_ents[i].type; spr_ent_ref[scnt] = i; spr_y_shift[scnt] = 0; spr_scale[scnt] = 1;
 int dx = rx >> 4, dy = ry >> 4; order[scnt] = scnt; dists[scnt] = dx * dx + dy * dy; scnt++;
 }
 for (int p = 0; p < BR_MAX_PROJ; p++) {
@@ -2301,7 +2925,7 @@ int rx = br_projs[p].x - px, ry = br_projs[p].y - py, fwd = (dirX * rx + dirY * 
 if (fwd <= 32) continue;
 int side_d = (dirY * rx - dirX * ry) >> 10; if (side_d < 0) side_d = -side_d;
 if (side_d > fwd + 128) continue;
-spr_x[scnt] = br_projs[p].x; spr_y[scnt] = br_projs[p].y; spr_tex_id[scnt] = (br_projs[p].tex_id >= 0 && br_projs[p].tex_id < 26) ? br_projs[p].tex_id : 7;
+spr_x[scnt] = br_projs[p].x; spr_y[scnt] = br_projs[p].y; spr_tex_id[scnt] = (br_projs[p].tex_id >= 0 && br_projs[p].tex_id < 32) ? br_projs[p].tex_id : 7;
 spr_ent_ref[scnt] = -1; spr_y_shift[scnt] = (br_projs[p].owner == 3 || br_projs[p].owner == 6) ? (64 - br_projs[p].z) : 0;
 spr_scale[scnt] = (br_projs[p].owner == 4 || br_projs[p].owner == 7) ? 3 : 1;
 int dx = rx >> 4, dy = ry >> 4; order[scnt] = scnt; dists[scnt] = dx * dx + dy * dy; scnt++;
@@ -2330,7 +2954,7 @@ int transformY = (((-planeY * relX + planeX * relY) / 64) * 1024) / invDet_s;
 if (transformY <= 48) continue;
 int spriteScreenX = (BR_VIEW_W / 2) * (1024 + (transformX * 1024) / transformY) / 1024;
 int spr_c_diff = (spriteScreenX >> 2) - (cur_rays >> 1); if (spr_c_diff < 0) spr_c_diff = -spr_c_diff;
-int spr_lit = ((flashlight_on && battery > 0 && spr_c_diff < (cur_rays / 3)) || (br_inv_type[active_slot] == 10 && br_inv_cnt[active_slot] > 0));
+int spr_lit = ((flashlight_on && battery > 0 && spr_c_diff < (cur_rays / 3)) || ((br_inv_type[active_slot] == 10 || br_inv_type[active_slot] == 14) && br_inv_cnt[active_slot] > 0));
 if (transformY > (spr_lit ? 2600 : 768)) continue;
 int spriteHeight = (BR_VIEW_H * 256) / transformY;
 if (spr_tex_id[idx] == 6) spriteHeight = (spriteHeight * 5) / 4;
@@ -2338,7 +2962,7 @@ if (spr_scale[idx] > 1) spriteHeight = (spriteHeight * 5) / 2;
 int full_w = spriteHeight > 0 ? spriteHeight : 1, full_h = full_w;
 int base_x = spriteScreenX - (full_w >> 1), base_y = ((BR_VIEW_H - full_h) >> 1) + ((spr_y_shift[idx] * full_h) >> 7);
 int ei = spr_ent_ref[idx], tid = spr_tex_id[idx];
-if (ei != -1 && (tid <= 2 || tid == 6) && base_x <= 512 && base_x + full_w >= 512 && transformY < br_zbuf[cur_rays / 2]) {
+if (ei != -1 && (tid <= 2 || tid == 4 || tid == 5 || tid == 6) && base_x <= 512 && base_x + full_w >= 512 && transformY < br_zbuf[cur_rays / 2]) {
 target_ent_idx = ei; target_dist_m = (transformY / 128) < 1 ? 1 : (transformY / 128);
 }
 int c_start = (base_x + (br_spr_x0[tid] * full_w) / 32) & ~(cur_strip - 1);
@@ -2419,7 +3043,8 @@ int cur_lv = br_state.level, cur_sc = dm_mode > 0 ? peer_frags : score;
 {
 tex2d_rect(0, 672, 1024, 96, 0x0012100C); tex2d_rect(0, 672, 1024, 3, 0x00B8A238);
 char b_lv[12]; br_num_str(br_state.level, b_lv);
-draw_string(14, 684, "LVL:", 0x00FFFF00); draw_string(50, 684, b_lv, 0x0000FF00);
+draw_string(8, 684, "POZ:", 0x00FFFF00); draw_string(42, 684, b_lv, 0x0000FF00);
+draw_string(62, 684, br_diff_idx == 0 ? "L" : (br_diff_idx == 1 ? "S" : "T"), br_diff_idx == 0 ? 0x0000FF88 : (br_diff_idx == 1 ? 0x00FFAA00 : 0x00FF3333));
 
 draw_string(86, 684, "HP", 0x00FF4444);
 tex2d_rect(108, 684, 76, 10, 0x00281010); if (hp > 0) tex2d_rect(108, 684, (hp * 76) / 100, 10, 0x00EE2222);
